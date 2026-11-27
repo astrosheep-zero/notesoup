@@ -8,7 +8,7 @@ import { Check } from "typebox/value";
 import { loadNotesSnapshot } from "../src/boot/snapshot.js";
 import { renderBootBlock } from "../src/boot/render.js";
 import { deriveThresholds, remainingBudget } from "../src/budget/policy.js";
-import { HistoryPageItemSchema, HistoryRoleSchema, projectHistory } from "../src/history/history.js";
+import { HistoryRoleSchema, projectHistory } from "../src/history/history.js";
 import { createNotesStore } from "../src/notes/store.js";
 import type { NotesIdentity } from "../src/notes/identity.js";
 import { notesWrite, notesUpdate, notesRead } from "../src/tools/notes.js";
@@ -51,7 +51,7 @@ type ReadData = { header: string; window: TextWindow };
 const makeData = (window: TextWindow): ReadData => ({ header: "identity, metadata, cursors, and a footer".repeat(4), window });
 const renderData = (result: Outcome<ReadData>): string =>
 	result.ok ? `${result.data.header}\n${renderTextWindow(result.data.window)}` : renderOutcome(result, () => "");
-const read = (text: string, offset?: number, limit?: number): Outcome<ReadData> => readTextWindow(text, offset, limit, makeData, renderData);
+const read = (text: string, offset?: number, limit?: number): Outcome<ReadData> => readTextWindow(text, offset, limit, makeData, renderData, (result) => fitsResult(result, renderData));
 
 test("shared boot uses only explicit identity, loader, captured time and logical tool bindings", async (t) => {
 	const notesIdentity = identity(t);
@@ -308,19 +308,12 @@ test("shared history operations read typed events through the addresses the adap
 	assert.equal(data(await historyRead.execute({ seq: 3 }, projection)).seq, 2, "a paired result address resolves to its call event");
 });
 
-test("one role schema declares the four public roles for the page item, the read payload, and the role filter", () => {
-	const read = (role: string) => ({
-		seq: 1, role, created_at: null,
-		text: "", total_chars: 0, next_offset_chars: null,
-	});
-	assert.equal(HistoryPageItemSchema.properties.role, HistoryRoleSchema, "the page item reuses the authoritative role schema");
-	assert.deepEqual(historyRoles().items, HistoryRoleSchema, "the role filter carries the authoritative role schema");
+test("the role filter uses the four public history roles", () => {
+	assert.deepEqual(historyRoles().items, HistoryRoleSchema);
 	for (const role of ["user", "assistant", "tool", "context"]) {
 		assert.equal(Check(HistoryRoleSchema, role), true, `${role} is a public role`);
-		assert.equal(Check(historyRead.outputSchema, read(role)), true, `history_read accepts ${role}`);
 	}
-	assert.equal(Check(HistoryRoleSchema, "developer"), false, "a role outside the four is refused");
-	assert.equal(Check(historyRead.outputSchema, read("developer")), false, "history_read refuses a role outside the four");
+	assert.equal(Check(HistoryRoleSchema, "developer"), false);
 });
 
 test("history paging bounds are the schema's, and a zero limit still pages one event", async () => {

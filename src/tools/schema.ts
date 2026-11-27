@@ -14,3 +14,14 @@ export function paramProblem(schema: TSchema, params: unknown): string {
 
 /** Search query parameter: one literal, or several literals combined with OR. */
 export const searchQuery = (description = "Text to look for, or a list (any match). Leave it out to just list the pages.") => Type.Union([Type.String(), Type.Array(Type.String())], { description });
+
+/** Strict ISO date or timestamp; a missing offset denotes UTC. */
+export function parseIsoTimestamp(value: string): number | undefined {
+	const match = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(value);
+	if (!match || match[0] !== value) return undefined;
+	const date = value.slice(0, 10);
+	const day = new Date(date);
+	if (!Number.isFinite(day.getTime()) || !day.toISOString().startsWith(date)) return undefined;
+	const at = Date.parse(match[1] || value.length === 10 ? value : `${value}Z`);
+	return Number.isFinite(at) ? at : undefined;
+}

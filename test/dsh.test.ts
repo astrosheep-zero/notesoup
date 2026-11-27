@@ -33,6 +33,8 @@ test("dsh preserves shared tool and parameter descriptions verbatim", async t =>
 	for (const operation of [notesWrite, notesUpdate, notesRead, notesList, historyList, historyRead]) {
 		const registered = ctx.tools.get(operation.name)!;
 		assert.equal(registered.description, operation.description);
+		if (operation.name === "notes_read") assert.notDeepEqual(registered.output?.schema, { type: "string" });
+		else assert.deepEqual(registered.output?.schema, { type: "string" });
 		const properties = registered.parameters.properties as Record<string, { description?: string }>;
 		for (const [name, parameter] of Object.entries(operation.parameters.properties)) {
 			assert.equal(properties[name]!.description, parameter.description, `${operation.name}.${name}`);
@@ -51,17 +53,19 @@ test("dsh registered tools query other DSH sessions and foreign Pi files through
 	const invoke = (name: string, args: Record<string, unknown>) => ctx.tools.execute({ name, arguments: args, agent: reader, callId: ToolCallId("cross-session"), signal: new AbortController().signal });
 	const listed = await invoke("history_list", { session: "dsh:tar", query: "needle" });
 	assert.equal(listed.isError, false, JSON.stringify(listed));
-	const page = listed.value as { items: { session: string; seq: number }[] };
-	assert.equal(page.items[0]!.session, "dsh:target");
-	const read = await invoke("history_read", { session: page.items[0]!.session, seq: page.items[0]!.seq });
+	assert.equal(typeof listed.value, "string");
+	const header = /^session dsh:target \| seq (\d+) \| user$/m.exec(listed.value as string);
+	assert.ok(header);
+	const read = await invoke("history_read", { session: "dsh:target", seq: Number(header[1]) });
 	assert.equal(read.isError, false);
-	assert.equal((read.value as { text: string }).text, "DSH needle");
+	assert.match(read.value as string, /\n\nDSH needle$/);
 	const foreign = await invoke("history_read", { session: "pi:foreign", seq: 1 });
 	assert.equal(foreign.isError, false);
-	assert.equal((foreign.value as { session: string }).session, "pi:foreign-pi");
+	assert.match(foreign.value as string, /^session pi:foreign-pi \| seq 1 \| user/);
 	const across = await invoke("history_list", { session: "*", query: "needle" });
 	assert.equal(across.isError, false, JSON.stringify(across));
-	assert.deepEqual(new Set((across.value as { items: { session: string }[] }).items.map((item) => item.session)), new Set(["dsh:target", "pi:foreign-pi"]));
+	assert.match(across.value as string, /^session dsh:target \| seq /m);
+	assert.match(across.value as string, /^session pi:foreign-pi \| seq /m);
 });
 
 test("dsh boot freezes across note writes, rotates before the next wire request, and keeps raw history", async (t) => {
@@ -159,7 +163,10 @@ test("dsh native fork rebinds boot and notes tools to the child without changing
 	if (!read.isError) assert.equal((read.value as { text: string }).text, "child-only recovery");
 	const history = await ctx.tools.execute({ name: "history_list", arguments: { query: "inherited conversation before reset", roles: ["user"] }, agent: child, callId: ToolCallId("fork-history"), signal: new AbortController().signal });
 	assert.equal(history.isError, false);
-	if (!history.isError) assert.equal((history.value as { items: unknown[] }).items.length, 1);
+	if (!history.isError) {
+		assert.match(history.value as string, /inherited conversation before reset/);
+		assert.equal(((history.value as string).match(/^seq \d+ \| user$/gm) ?? []).length, 1);
+	}
 	await run(child, "continue in child");
 	assert.ok(system(mock.requests.at(-1)!).includes(snapshot.boot));
 	assert.equal(engine.windows.get(parent.session).snapshot, parentSnapshot);
@@ -373,11 +380,17 @@ test("dsh explicit resets survive auto:false; shared tool reads and expected err
 	const list = await call("history_list", { query: "keep raw", roles: ["user"] });
 	assert.equal(list.isError, false);
 	if (!list.isError) {
-		const data = list.value as { items: { seq: number }[] };
-		assert.equal(data.items.length, 1);
-		const read = await call("history_read", { seq: data.items[0]!.seq, offset_chars: 5, max_chars: 3 });
+		assert.equal(typeof list.value, "string");
+		const text = list.value as string;
+		assert.match(text, /keep raw history/);
+		const headers = [...text.matchAll(/^seq (\d+) \| user$/gm)];
+		assert.equal(headers.length, 1);
+		const read = await call("history_read", { seq: Number(headers[0]![1]), offset_chars: 5, max_chars: 3 });
 		assert.equal(read.isError, false);
-		if (!read.isError) assert.equal((read.value as { text: string }).text, "raw");
+		if (!read.isError) {
+			assert.equal(typeof read.value, "string");
+			assert.match(read.value as string, /\n\nraw\n\n\[truncated;/);
+		}
 	}
 	const invalidHistory = await call("history_list", { limit: 0 });
 	assert.equal(invalidHistory.isError, true);
@@ -387,6 +400,7 @@ test("dsh explicit resets survive auto:false; shared tool reads and expected err
 	if (invalid.isError) assert.equal(invalid.error.info?.code, "INVALID_PARAMS");
 	const written = await call("notes_write", { address: "@project/decision", content: "the decision" });
 	assert.equal(written.isError, false);
+	if (!written.isError) assert.match(written.value as string, /@project\/decision/);
 	const note = await call("notes_read", { address: "@project/decision", offset_chars: 4, max_chars: 8 });
 	assert.equal(note.isError, false);
 	if (!note.isError) assert.equal((note.value as { text: string }).text, "decision");

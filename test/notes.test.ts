@@ -18,10 +18,10 @@ import { createNotesStore, projectKey } from "../src/notes/index.js";
 import { globToRegExp } from "../src/notes/address.js";
 import type { Scope } from "../src/notes/index.js";
 import { listNotes, physicalPath, scopeDir } from "./helpers/notes.js";
-import { notesList, type NotesListData, type NotesReadData, type NotesUpdateData, type NotesWriteData } from "../src/tools/notes.js";
+import { notesList, type NotesReadData } from "../src/tools/notes.js";
 import { notesIdentityFromPi } from "../plugins/pi/notes/adapter.js";
 import { notesToolContext } from "../src/tools/notes-context.js";
-import { call, context, explicitBoot, makeExtension, manager, resultData, resultError, resultRead } from "./helpers/extension.js";
+import { call, context, explicitBoot, makeExtension, manager, resultData, resultError, resultRead, resultText, resultTextError } from "./helpers/extension.js";
 import { installExtensionTestHooks } from "./helpers/extension-test-environment.js";
 
 const testEnvironment = installExtensionTestHooks("notesoup-notes");
@@ -48,12 +48,12 @@ test("tools register their namespaces and sequential note mutations", () => {
 	}
 });
 
-test("every notes tool declares a result schema that accepts its own structured payload", async () => {
+test("only notes_read declares a result schema and emits a structured payload", async () => {
 	const session = manager();
 	const captured = makeExtension(session);
 	const ctx = context(session);
 	await call(captured, "notes_write", { address: "schema.md", content: "needle body" }, ctx);
-	const delivered: Array<[string, unknown]> = [
+	const delivered: Array<[string, Awaited<ReturnType<typeof call>>]> = [
 		["notes_write", await call(captured, "notes_write", { address: "schema.md", content: "needle body again" }, ctx)],
 		["notes_update", await call(captured, "notes_update", { address: "schema.md", edits: [{ oldText: "again", newText: "once" }] }, ctx)],
 		["notes_read", await call(captured, "notes_read", { address: "schema.md" }, ctx)],
@@ -63,8 +63,18 @@ test("every notes tool declares a result schema that accepts its own structured 
 	];
 	for (const [name, result] of delivered) {
 		const schema = captured.tools.get(name)!.outputSchema as TSchema | undefined;
-		assert.ok(schema, `${name} registers an outputSchema`);
-		assert.equal(Check(schema, (result as { structuredContent: unknown }).structuredContent), true, `${name} structured payload matches its declared schema`);
+		if (name === "notes_read") {
+			assert.ok(schema, "notes_read registers an outputSchema");
+			assert.equal(Check(schema, result.structuredContent), true);
+		} else {
+			assert.equal(schema, undefined, `${name} has no outputSchema`);
+			resultText(result);
+			if (name === "notes_write" || name === "notes_update") {
+				const receipt = (result.details as { receipt?: unknown }).receipt;
+				assert.ok(receipt && typeof receipt === "object" && "address" in receipt);
+				assert.equal(receipt.address, "schema.md");
+			}
+		}
 	}
 });
 
@@ -93,8 +103,8 @@ test("Pi resolves a per-call relative cwd against the session cwd", async () => 
 	mkdirSync(base);
 	mkdirSync(other);
 	const ctx = context(session, undefined, undefined, true, base);
-	const result = resultData<NotesWriteData>(await call(captured, "notes_write", { address: "@project/selected", content: "other project", cwd: "../other" }, ctx));
-	assert.equal(result.project_key, projectKey(other, process.env.NOTESOUP_HOME!));
+	const result = resultText(await call(captured, "notes_write", { address: "@project/selected", content: "other project", cwd: "../other" }, ctx));
+	assert.ok(result.includes(`project ${projectKey(other, process.env.NOTESOUP_HOME!)}`));
 	const read = resultData<NotesReadData>(await call(captured, "notes_read", { address: "@project/selected", cwd: other }, ctx));
 	assert.equal(read.text, "other project");
 	const missing = resultError(await call(captured, "notes_read", { address: "@project/selected" }, ctx));
@@ -108,8 +118,7 @@ test("write lands a real markdown file with harness frontmatter and a pure body"
 	const ctx = context(session);
 	const sessionId = session.getSessionId();
 
-	const result = resultData<NotesWriteData>(await call(captured, "notes_write", { address: "a/b.md", content: "hello" }, ctx));
-	assert.deepEqual(Object.keys(result).sort(), ["address", "budget", "outcome", "pinned", "readonly", "warnings"]);
+	const result = resultText(await call(captured, "notes_write", { address: "a/b.md", content: "hello" }, ctx));
 	const file = physicalPath("session", "a/b.md", ctx);
 	assert.equal(file, join(root, "pi", "session", sessionId, "a", "b.md"));
 	assert.ok(existsSync(file), "the note is a real file under the session scope dir");
@@ -125,8 +134,7 @@ test("write lands a real markdown file with harness frontmatter and a pure body"
 		assert.match(raw, new RegExp(`^${key}: \\d{4}-\\d{2}-\\d{2}T`, "m"), `frontmatter renders ${key} via localIso`);
 	}
 	assert.equal(parseNote(raw).meta.project, projectKey(ctx.cwd, root), "a newly-created session note records its existing project key");
-	assertReceiptIdentity(result, "a/b.md", "session", ctx);
-	assert.equal(result.outcome, "created");
+	assert.match(result, /^created a\/b\.md \| pinned false \| budget 4096 \| readonly false/);
 	assert.equal(existsSync(join(scopeDir("session", ctx), ".session.json")), false, "ownership is stored in note frontmatter, not a sidecar");
 
 	// A leading YAML block in user content is stripped from the body.
@@ -261,23 +269,21 @@ test("edit is body-scoped with named failures and a replace_all escape hatch", a
 	const ctx = context(session);
 
 	await call(captured, "notes_write", { address: "edit.md", content: "alpha\nbeta\nbeta\ngamma" }, ctx);
-	const ambiguous = resultError(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "beta", newText: "B" }] }, ctx));
+	const ambiguous = resultTextError(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "beta", newText: "B" }] }, ctx));
 	assert.match(ambiguous.message, /2 times/);
 	assert.equal(ambiguous.code, "ambiguous_edit");
 	assert.match(ambiguous.message, /edits\[0\]\.oldText appears 2 times \(lines 2, 3\)/, "the message names the failing edit index and every match line");
 
-	const missing = resultError(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "absent", newText: "x" }] }, ctx));
+	const missing = resultTextError(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "absent", newText: "x" }] }, ctx));
 	assert.equal(missing.code, "no_match");
 	assert.match(missing.message, /edits\[0\]/, "a zero-match anchor names the failing edit index");
 
-	const all = resultData<NotesUpdateData>(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "beta", newText: "B" }], replace_all: true }, ctx));
-	assert.equal(all.address, "edit.md");
-	assertReceiptIdentity(all, "edit.md", "session", ctx);
-	assert.equal(all.change_kind, "body");
+	const all = resultText(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "beta", newText: "B" }], replace_all: true }, ctx));
+	assert.match(all, /^updated edit\.md \|/);
 	assert.equal(resultRead(await call(captured, "notes_read", { address: "edit.md" }, ctx)).content, "alpha\nB\nB\ngamma", "replace_all replaces every occurrence");
 
 	// An anchor that occurs only in frontmatter is not matched: edits are body-only.
-	const frontmatterOnly = resultError(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "origin", newText: "x" }] }, ctx));
+	const frontmatterOnly = resultTextError(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "origin", newText: "x" }] }, ctx));
 	assert.match(frontmatterOnly.message, /edits\[0\]/, "a frontmatter-only anchor is not a body match");
 });
 
@@ -287,14 +293,14 @@ test("nothing-to-do, not-found, atomic batches, and replace_all zero-match are n
 	const captured = makeExtension(session);
 	const ctx = context(session);
 
-	const nameOnly = resultError(await call(captured, "notes_update", { address: "edit.md" }, ctx));
+	const nameOnly = resultTextError(await call(captured, "notes_update", { address: "edit.md" }, ctx));
 	assert.equal(nameOnly.code, "nothing_to_do", "neither edits nor setters is a named error");
 
 	await call(captured, "notes_write", { address: "edit.md", content: "alpha\nbeta" }, ctx);
-	const empty = resultError(await call(captured, "notes_update", { address: "edit.md", edits: [] }, ctx));
+	const empty = resultTextError(await call(captured, "notes_update", { address: "edit.md", edits: [] }, ctx));
 	assert.equal(empty.code, "nothing_to_do", "an empty edits list with no setters is also nothing to do");
 
-	const editMissing = resultError(await call(captured, "notes_update", { address: "missing.md", crumpled: true }, ctx));
+	const editMissing = resultTextError(await call(captured, "notes_update", { address: "missing.md", crumpled: true }, ctx));
 	assert.equal(editMissing.code, "not_found");
 	const readMissing = resultError(await call(captured, "notes_read", { address: "missing.md" }, ctx));
 	assert.equal(readMissing.code, "not_found");
@@ -303,15 +309,15 @@ test("nothing-to-do, not-found, atomic batches, and replace_all zero-match are n
 
 	const file = physicalPath("session", "edit.md", ctx);
 	const before = readFileSync(file, "utf8");
-	const failed = resultError(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "alpha", newText: "A" }, { oldText: "absent", newText: "x" }] }, ctx));
+	const failed = resultTextError(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "alpha", newText: "A" }, { oldText: "absent", newText: "x" }] }, ctx));
 	assert.match(failed.message, /edits\[1\]/, "the failing edit is named");
 	assert.equal(readFileSync(file, "utf8"), before, "a failing batch leaves the file byte-identical, frontmatter included");
 
-	const applied = resultData<NotesUpdateData>(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "alpha", newText: "A" }, { oldText: "beta", newText: "B" }] }, ctx));
-	assert.equal(applied.change_kind, "body");
+	const applied = resultText(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "alpha", newText: "A" }, { oldText: "beta", newText: "B" }] }, ctx));
+	assert.match(applied, /^updated edit\.md \|/);
 	assert.equal(resultRead(await call(captured, "notes_read", { address: "edit.md" }, ctx)).content, "A\nB");
 
-	const zero = resultError(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "zzz", newText: "y" }], replace_all: true }, ctx));
+	const zero = resultTextError(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "zzz", newText: "y" }], replace_all: true }, ctx));
 	assert.match(zero.message, /edits\[0\]/, "replace_all with zero matches is the same zero-match error, not a silent no-op");
 });
 
@@ -322,18 +328,15 @@ test("notes_update combines rename_to with edits and metadata but protects live 
 	const ctx = context(session);
 
 	await call(captured, "notes_write", { address: "move-me.md", content: "body" }, ctx);
-	const failed = resultError(await call(captured, "notes_update", { address: "move-me.md", rename_to: "moved.md", edits: [{ oldText: "absent", newText: "x" }] }, ctx));
+	const failed = resultTextError(await call(captured, "notes_update", { address: "move-me.md", rename_to: "moved.md", edits: [{ oldText: "absent", newText: "x" }] }, ctx));
 	assert.equal(failed.code, "no_match", "a failed edit does not move the note");
 
 	await call(captured, "notes_write", { address: "occupied.md", content: "live target" }, ctx);
-	const conflict = resultError(await call(captured, "notes_update", { address: "move-me.md", rename_to: "occupied.md" }, ctx));
+	const conflict = resultTextError(await call(captured, "notes_update", { address: "move-me.md", rename_to: "occupied.md" }, ctx));
 	assert.match(conflict.message, /occupied\.md/, "a live target refuses the move");
 
-	const renamed = resultData<NotesUpdateData>(await call(captured, "notes_update", { address: "move-me.md", rename_to: "moved.md", edits: [{ oldText: "body", newText: "x" }], origin: "external", crumpled: true }, ctx));
-	assertReceiptIdentity(renamed, "moved.md", "session", ctx);
-	assert.equal(renamed.rename_from, "move-me.md");
-	assert.equal(renamed.change_kind, "moved");
-	assert.equal(renamed.address, "moved.md");
+	const renamed = resultText(await call(captured, "notes_update", { address: "move-me.md", rename_to: "moved.md", edits: [{ oldText: "body", newText: "x" }], origin: "external", crumpled: true }, ctx));
+	assert.match(renamed, /^moved move-me\.md -> moved\.md \|/);
 
 	const gone = resultError(await call(captured, "notes_read", { address: "move-me.md" }, ctx));
 	assert.equal(gone.code, "not_found", "the old address is gone");
@@ -343,16 +346,16 @@ test("notes_update combines rename_to with edits and metadata but protects live 
 	assert.ok(movedMeta.crumpledAt);
 
 	// Empty filler values are not a combination: a model passing every parameter still gets its crumple.
-	const crumpled = resultData<NotesUpdateData>(await call(captured, "notes_update", { address: "moved.md", crumpled: true, edits: [], origin: "self", rename_to: "", replace_all: false }, ctx));
-	assert.equal(crumpled.address, "moved.md", "an empty rename_to is ignored as if omitted");
-	const listedCrumpled = resultData<NotesListData>(await call(captured, "notes_list", { crumpled: true }, ctx));
-	assert.equal(listedCrumpled.files.some((file) => file.address === "moved.md"), true, "the note was crumpled");
+	const crumpled = resultText(await call(captured, "notes_update", { address: "moved.md", crumpled: true, edits: [], origin: "self", rename_to: "", replace_all: false }, ctx));
+	assert.match(crumpled, /^updated moved\.md \|/, "an empty rename_to is ignored as if omitted");
+	const listedCrumpled = resultText(await call(captured, "notes_list", { crumpled: true }, ctx));
+	assert.match(listedCrumpled, /- moved\.md \|/, "the note was crumpled");
 
-	const fillerRename = resultData<NotesUpdateData>(await call(captured, "notes_update", { address: "moved.md", rename_to: "moved-again.md", edits: [], replace_all: false }, ctx));
-	assert.equal(fillerRename.address, "moved-again.md", "empty edits and replace_all: false ride along with a rename");
+	const fillerRename = resultText(await call(captured, "notes_update", { address: "moved.md", rename_to: "moved-again.md", edits: [], replace_all: false }, ctx));
+	assert.match(fillerRename, /^moved moved\.md -> moved-again\.md/, "empty edits and replace_all: false ride along with a rename");
 
-	const realCombo = resultData<NotesUpdateData>(await call(captured, "notes_update", { address: "moved-again.md", rename_to: "final.md", replace_all: true, crumpled: false }, ctx));
-	assert.equal(realCombo.address, "final.md", "replace_all is harmless without edits, and restoration can accompany the move");
+	const realCombo = resultText(await call(captured, "notes_update", { address: "moved-again.md", rename_to: "final.md", replace_all: true, crumpled: false }, ctx));
+	assert.match(realCombo, /^moved moved-again\.md -> final\.md/, "replace_all is harmless without edits, and restoration can accompany the move");
 });
 
 test("write and update receipts distinguish outcomes and no-op edits", async () => {
@@ -360,22 +363,19 @@ test("write and update receipts distinguish outcomes and no-op edits", async () 
 	const session = manager();
 	const captured = makeExtension(session);
 	const ctx = context(session);
-	const alias = resultData<NotesWriteData>(await call(captured, "notes_write", { address: "@self/alias", content: "body" }, ctx));
-	assertReceiptIdentity(alias, "@self/alias.md", "agent", ctx);
-	assert.equal(alias.outcome, "created");
-	assert.equal(resultData<NotesWriteData>(await call(captured, "notes_write", { address: "@agents/anonymous/alias.md", content: "new body" }, ctx)).outcome, "overwrote");
+	const alias = resultText(await call(captured, "notes_write", { address: "@self/alias", content: "body" }, ctx));
+	assert.match(alias, /^created @self\/alias\.md/);
+	assert.match(resultText(await call(captured, "notes_write", { address: "@agents/anonymous/alias.md", content: "new body" }, ctx)), /^overwrote /);
 	await call(captured, "notes_update", { address: "@self/alias", crumpled: true }, ctx);
-	assert.equal(resultData<NotesWriteData>(await call(captured, "notes_write", { address: "@self/alias", content: "restored" }, ctx)).outcome, "uncrumpled");
+	assert.match(resultText(await call(captured, "notes_write", { address: "@self/alias", content: "restored" }, ctx)), /^uncrumpled /);
 	const noChangeRaw = await call(captured, "notes_update", { address: "@self/alias", edits: [{ oldText: "restored", newText: "restored" }], crumpled: false }, ctx);
-	const noChange = resultData<NotesUpdateData>(noChangeRaw);
-	assert.equal(noChange.change_kind, "none");
-	assert.equal(noChangeRaw.details, undefined);
-	const mixed = resultData<NotesUpdateData>(await call(captured, "notes_update", { address: "@self/alias", edits: [{ oldText: "restored", newText: "restored" }, { oldText: "restored", newText: "changed" }] }, ctx));
-	assert.equal(mixed.change_kind, "body");
+	assert.match(resultText(noChangeRaw), /^unchanged /);
+	assert.equal((noChangeRaw.details as { diff?: string }).diff, undefined);
+	const mixed = resultText(await call(captured, "notes_update", { address: "@self/alias", edits: [{ oldText: "restored", newText: "restored" }, { oldText: "restored", newText: "changed" }] }, ctx));
+	assert.match(mixed, /^updated /);
 	// A body edit that also rewrites frontmatter is still a body change; details.diff carries the rest.
 	const combinedRaw = await call(captured, "notes_update", { address: "@self/alias", edits: [{ oldText: "changed", newText: "changed once more" }], origin: "user" }, ctx);
-	const combined = resultData<NotesUpdateData>(combinedRaw);
-	assert.equal(combined.change_kind, "body", "an edit that also rewrites frontmatter is a body change, not a whole file");
+	assert.match(resultText(combinedRaw), /^updated /);
 	assert.match((combinedRaw.details as { diff?: string } | undefined)?.diff ?? "", /origin/, "details.diff still carries the frontmatter part");
 });
 
@@ -384,12 +384,12 @@ test("empty results distinguish hidden notes and unavailable notebooks", async (
 	const session = manager();
 	const captured = makeExtension(session);
 	const ctx = context(session);
-	const empty = resultData<NotesListData>(await call(captured, "notes_list", { glob: "@human/**" }, ctx));
-	assert.deepEqual(empty, { files: [], more: 0, namespaces_unavailable: [] });
+	const empty = resultText(await call(captured, "notes_list", { glob: "@human/**" }, ctx));
+	assert.equal(empty, "0 notes");
 	await call(captured, "notes_write", { address: "@human/hidden.md", content: "needle" }, ctx);
 	await call(captured, "notes_update", { address: "@human/hidden.md", crumpled: true }, ctx);
-	const hidden = resultData<NotesListData>(await call(captured, "notes_list", { query: "needle", glob: "@human/**" }, ctx));
-	assert.deepEqual(hidden.files, [], "a crumpled note is hidden from search");
+	const hidden = resultText(await call(captured, "notes_list", { query: "needle", glob: "@human/**" }, ctx));
+	assert.equal(hidden, "0 notes", "a crumpled note is hidden from search");
 	const identity = notesIdentityFromPi(ctx);
 	const broken = scopeDir("project", ctx);
 	mkdirSync(join(broken, ".."), { recursive: true });
@@ -404,8 +404,8 @@ test("empty results distinguish hidden notes and unavailable notebooks", async (
 	assert.ok(searchResult.ok);
 	assert.deepEqual(searchResult.data.namespaces_unavailable, ["@project"]);
 	writeFileSync(join(process.env.NOTESOUP_HOME!, "agents"), "not a directory");
-	const namespace = resultData<NotesListData>(await call(captured, "notes_list", { glob: "@agents/*/note.md" }, ctx));
-	assert.deepEqual(namespace.namespaces_unavailable, ["@agents"]);
+	const namespace = resultText(await call(captured, "notes_list", { glob: "@agents/*/note.md" }, ctx));
+	assert.match(namespace, /@agents could not be read/);
 });
 
 test("notes receipts report resolved identity across scopes", async () => {
@@ -420,11 +420,11 @@ test("notes receipts report resolved identity across scopes", async () => {
 	] as const;
 
 	for (const note of notes) {
-		const written = resultData<NotesWriteData>(await call(captured, "notes_write", { address: note.address, content: note.body }, ctx));
-		assertReceiptIdentity(written, note.address, note.scope, ctx);
+		const written = resultText(await call(captured, "notes_write", { address: note.address, content: note.body }, ctx));
+		assert.ok(written.startsWith(`created ${note.address}`));
 
-		const edited = resultData<NotesUpdateData>(await call(captured, "notes_update", { address: note.address, edits: [{ oldText: "needle", newText: "match" }] }, ctx));
-		assertReceiptIdentity(edited, note.address, note.scope, ctx);
+		const edited = resultText(await call(captured, "notes_update", { address: note.address, edits: [{ oldText: "needle", newText: "match" }] }, ctx));
+		assert.ok(edited.startsWith(`updated ${note.address}`));
 
 		const rawRead = await call(captured, "notes_read", { address: note.address }, ctx);
 		const read = resultRead(rawRead);
@@ -435,13 +435,14 @@ test("notes receipts report resolved identity across scopes", async () => {
 		assert.equal(rawRead.content[0]!.type === "text" && rawRead.content[0]!.text.includes("---"), false, "the rendered read carries no frontmatter block");
 	}
 
-	const listed = resultData<NotesListData>(await call(captured, "notes_list", { glob: "**" }, ctx));
-	assert.deepEqual(listed.files.map((file) => file.address).sort(), notes.map((note) => note.address).sort(), "notes_list returns each full address");
-	for (const row of listed.files) assertReceiptIdentity(row, row.address, notes.find((note) => note.address === row.address)!.scope, ctx);
-
-	const searched = resultData<NotesListData>(await call(captured, "notes_list", { query: "match", glob: "**" }, ctx));
-	assert.deepEqual(searched.files.map((file) => file.address), notes.map((note) => note.address).sort(), "search returns each full address");
-	for (const row of searched.files) assertReceiptIdentity(row, row.address, notes.find((note) => note.address === row.address)!.scope, ctx);
+	const listed = resultText(await call(captured, "notes_list", { glob: "**" }, ctx));
+	const searched = resultText(await call(captured, "notes_list", { query: "match", glob: "**" }, ctx));
+	assert.match(listed, /^3 notes\n/);
+	assert.match(searched, /^3 notes\n/);
+	for (const note of notes) {
+		assert.ok(listed.includes(`- ${note.address}`));
+		assert.ok(searched.includes(`- ${note.address}`));
+	}
 });
 
 test("list and search merge scopes and carry addresses; the path jail rejects escapes", async () => {
@@ -454,31 +455,27 @@ test("list and search merge scopes and carry addresses; the path jail rejects es
 	await call(captured, "notes_write", { address: "@project/two.md", content: "needle two" }, ctx);
 	await call(captured, "notes_write", { address: "@human/three.md", content: "needle three" }, ctx);
 
-	const listed = resultData<NotesListData>(await call(captured, "notes_list", {}, ctx));
-	assert.deepEqual([...listed.files].map((file) => file.address).sort(), ["@human/three.md", "@project/two.md", "one.md"], "every merged row carries its full address");
-	for (const row of listed.files) assert.equal(typeof row.updated_at, "string");
-	const scoped = resultData<NotesListData>(await call(captured, "notes_list", { glob: "@human/**" }, ctx));
-	assert.deepEqual(scoped.files.map((file) => file.address), ["@human/three.md"], "an address glob filter narrows the set");
+	const listed = resultText(await call(captured, "notes_list", {}, ctx));
+	assert.match(listed, /^3 notes\n/);
+	for (const address of ["@human/three.md", "@project/two.md", "one.md"]) assert.ok(listed.includes(`- ${address}`));
+	const scoped = resultText(await call(captured, "notes_list", { glob: "@human/**" }, ctx));
+	assert.match(scoped, /^1 note\n- @human\/three\.md/, "an address glob filter narrows the set");
 
-	const searched = resultData<NotesListData>(await call(captured, "notes_list", { query: "needle" }, ctx));
-	assert.equal(searched.files.length, 3, "literal search finds matches in every scope");
-	assert.deepEqual([...searched.files].map((file) => file.address).sort(), ["@human/three.md", "@project/two.md", "one.md"]);
-	for (const row of [...listed.files, ...searched.files]) assert.equal("scope" in row, false, "scope is derivable from the address and never echoed");
-	assert.equal(searched.files.every((file) => file.matches?.length === 1), true);
-	const hit = searched.files[0]!.matches![0]!;
-	assert.equal(hit.line, 1);
-	assert.equal(hit.offset_chars, 0, "the offset counts into the note body, so it does not include serialized frontmatter");
-	assert.deepEqual(Object.keys(hit).sort(), ["line", "offset_chars", "text"]);
-	assert.equal(resultRead(await call(captured, "notes_read", { address: searched.files[0]!.address, offset_chars: hit.offset_chars }, ctx)).content.startsWith("needle"), true, "the search offset starts a read at the match");
+	const searched = resultText(await call(captured, "notes_list", { query: "needle" }, ctx));
+	assert.match(searched, /^3 notes\n/);
+	for (const address of ["@human/three.md", "@project/two.md", "one.md"]) assert.ok(searched.includes(`- ${address}`));
+	assert.equal((searched.match(/line 1 at offset_chars 0: needle/g) ?? []).length, 3);
+	assert.equal(resultRead(await call(captured, "notes_read", { address: "one.md", offset_chars: 0 }, ctx)).content.startsWith("needle"), true, "the search offset starts a read at the match");
 
 	const escaped = ["../evil", "/abs", "a\\b"];
 	for (const tool of ["notes_write", "notes_update", "notes_read"] as const) {
 		for (const path of escaped) {
-			assert.equal(resultError(await call(captured, tool, { address: path, content: "x", edits: [{ oldText: "a", newText: "b" }] }, ctx)).code, "invalid_address");
+			const result = await call(captured, tool, { address: path, content: "x", edits: [{ oldText: "a", newText: "b" }] }, ctx);
+			assert.equal((tool === "notes_read" ? resultError(result) : resultTextError(result)).code, "invalid_address");
 		}
 	}
 	assert.equal(resultError(await call(captured, "notes_read", { address: "one.md", offset_chars: 99999 }, ctx)).code, "invalid_offset");
-	assert.equal(resultError(await call(captured, "notes_list", { glob: "bad\\glob" }, ctx)).code, "invalid_pattern");
+	assert.equal(resultTextError(await call(captured, "notes_list", { glob: "bad\\glob" }, ctx)).code, "invalid_pattern");
 });
 
 test("a read offsets the body in code points, not bytes or frontmatter", async () => {
@@ -488,11 +485,9 @@ test("a read offsets the body in code points, not bytes or frontmatter", async (
 	const ctx = context(session);
 	await call(captured, "notes_write", { address: "emoji.md", content: "🐑字\nneedle tail" }, ctx);
 
-	const search = resultData<NotesListData>(await call(captured, "notes_list", { query: "needle", glob: "emoji.md" }, ctx));
-	const match = search.files[0]!.matches![0]!;
-	assert.equal(match.line, 2);
-	assert.equal(match.offset_chars, 3, "the emoji and CJK line above contribute two code points plus the newline, not their bytes");
-	const atMatch = resultRead(await call(captured, "notes_read", { address: "emoji.md", offset_chars: match.offset_chars }, ctx));
+	const search = resultText(await call(captured, "notes_list", { query: "needle", glob: "emoji.md" }, ctx));
+	assert.match(search, /line 2 at offset_chars 3: needle tail/, "the emoji and CJK line contribute two code points plus the newline");
+	const atMatch = resultRead(await call(captured, "notes_read", { address: "emoji.md", offset_chars: 3 }, ctx));
 	assert.equal(atMatch.text.startsWith("needle"), true, "the offset lands on the match even with multi-byte characters above it");
 	assert.equal(atMatch.total_chars, Array.from("🐑字\nneedle tail").length);
 
@@ -518,8 +513,8 @@ test("@ addresses select one notebook, keep boundaries, and never fall back", as
 	assert.match(resultRead(await call(captured, "notes_read", { address: "same.md" }, ctx)).content, /session$/);
 	assert.equal(resultError(await call(captured, "notes_read", { address: "@project/missing.md" }, ctx)).code, "not_found");
 	assert.match(resultError(await call(captured, "notes_read", { address: "@glboal/same.md" }, ctx)).message, /isn't a note address.*@project\/.*@human\//);
-	assert.equal(resultError(await call(captured, "notes_write", { address: "@glboal/same.md", content: "no" }, ctx)).code, "invalid_address", "an unknown leading head is still not a note address");
-	assert.equal(resultError(await call(captured, "notes_write", { address: "@project/../escape.md", content: "no" }, ctx)).code, "invalid_address", "traversal never hides behind a known head");
+	assert.equal(resultTextError(await call(captured, "notes_write", { address: "@glboal/same.md", content: "no" }, ctx)).code, "invalid_address", "an unknown leading head is still not a note address");
+	assert.equal(resultTextError(await call(captured, "notes_write", { address: "@project/../escape.md", content: "no" }, ctx)).code, "invalid_address", "traversal never hides behind a known head");
 	assert.equal(existsSync(join(root, "human", "escape.md")), false, "a refused address creates nothing anywhere");
 });
 
@@ -528,17 +523,19 @@ test("interior @ in a note path round-trips through write, list, search, read, u
 	const session = manager();
 	const captured = makeExtension(session);
 	const ctx = context(session);
-	assertReceiptIdentity(resultData<NotesWriteData>(await call(captured, "notes_write", { address: "release@v1.md", content: "release needle" }, ctx)), "release@v1.md", "session", ctx);
-	assertReceiptIdentity(resultData<NotesWriteData>(await call(captured, "notes_write", { address: "@project/mail/alice@example.com.md", content: "mail needle" }, ctx)), "@project/mail/alice@example.com.md", "project", ctx);
+	assert.match(resultText(await call(captured, "notes_write", { address: "release@v1.md", content: "release needle" }, ctx)), /^created release@v1\.md/);
+	assert.match(resultText(await call(captured, "notes_write", { address: "@project/mail/alice@example.com.md", content: "mail needle" }, ctx)), /^created @project\/mail\/alice@example\.com\.md/);
 	assert.ok(existsSync(join(root, "pi", "session", session.getSessionId(), "release@v1.md")), "the session file keeps its interior @");
 	assert.ok(existsSync(physicalPath("project", "mail/alice@example.com.md", ctx)), "the project file keeps its interior @ inside a folder");
 
-	const listed = resultData<NotesListData>(await call(captured, "notes_list", {}, ctx));
-	assert.deepEqual(listed.files.map((row) => row.address).sort(), ["@project/mail/alice@example.com.md", "release@v1.md"], "both addresses list in canonical form");
-	const globbed = resultData<NotesListData>(await call(captured, "notes_list", { glob: "@project/**" }, ctx));
-	assert.deepEqual(globbed.files.map((row) => row.address), ["@project/mail/alice@example.com.md"], "a notebook glob still narrows to that notebook");
-	const searched = resultData<NotesListData>(await call(captured, "notes_list", { query: "needle" }, ctx));
-	assert.deepEqual(searched.files.map((row) => row.address).sort(), ["@project/mail/alice@example.com.md", "release@v1.md"], "searched addresses carry the interior @ back out");
+	const listed = resultText(await call(captured, "notes_list", {}, ctx));
+	assert.match(listed, /^2 notes\n/);
+	for (const address of ["@project/mail/alice@example.com.md", "release@v1.md"]) assert.ok(listed.includes(`- ${address}`));
+	const globbed = resultText(await call(captured, "notes_list", { glob: "@project/**" }, ctx));
+	assert.match(globbed, /^1 note\n- @project\/mail\/alice@example\.com\.md/, "a notebook glob still narrows to that notebook");
+	const searched = resultText(await call(captured, "notes_list", { query: "needle" }, ctx));
+	assert.match(searched, /^2 notes\n/);
+	for (const address of ["@project/mail/alice@example.com.md", "release@v1.md"]) assert.ok(searched.includes(`- ${address}`));
 	assert.match(resultRead(await call(captured, "notes_read", { address: "@project/mail/alice@example.com.md" }, ctx)).content, /mail needle$/);
 
 	await call(captured, "notes_update", { address: "release@v1.md", edits: [{ oldText: "release", newText: "shipped" }] }, ctx);
@@ -552,8 +549,8 @@ test("interior @ in a note path round-trips through write, list, search, read, u
 	// A file dropped on disk (before any address change) still lists and reads under its full address.
 	mkdirSync(join(root, "human"), { recursive: true });
 	writeFileSync(join(root, "human", "pre@existing.md"), "---\norigin: user\n---\n\nlegacy needle\n");
-	const legacy = resultData<NotesListData>(await call(captured, "notes_list", { glob: "@human/**" }, ctx));
-	assert.deepEqual(legacy.files.map((row) => row.address), ["@human/pre@existing.md"]);
+	const legacy = resultText(await call(captured, "notes_list", { glob: "@human/**" }, ctx));
+	assert.match(legacy, /^1 note\n- @human\/pre@existing\.md/);
 	assert.match(resultRead(await call(captured, "notes_read", { address: "@human/pre@existing.md" }, ctx)).content, /legacy needle/);
 });
 
@@ -564,10 +561,10 @@ test("Pi adapter defaults to anonymous agent identity", async () => {
 	const ctx = context(session);
 	await withAgent(undefined, async () => {
 		await call(captured, "notes_write", { address: "@self/private.md", content: "anonymous agent note" }, ctx);
-		const listed = resultData<NotesListData>(await call(captured, "notes_list", {}, ctx));
-		assert.deepEqual(listed.files.map((row) => row.address), ["@self/private.md"]);
-		const explicit = resultData<NotesListData>(await call(captured, "notes_list", { glob: "@agents/*/private.md" }, ctx));
-		assert.deepEqual(explicit.files.map((row) => row.address), ["@self/private.md"], "explicit-id globs still match the current notebook");
+		const listed = resultText(await call(captured, "notes_list", {}, ctx));
+		assert.match(listed, /^1 note\n- @self\/private\.md/);
+		const explicit = resultText(await call(captured, "notes_list", { glob: "@agents/*/private.md" }, ctx));
+		assert.match(explicit, /^1 note\n- @self\/private\.md/, "explicit-id globs still match the current notebook");
 		assert.equal(existsSync(join(root, "agents", "anonymous", "private.md")), true);
 	});
 });
@@ -583,13 +580,15 @@ test("Pi adapter resolves agent and switched model identity on each notes call a
 		ctx.model = context(session, undefined, undefined, true, testEnvironment.cwd, true, "other/Second.Model").model;
 		assert.equal(resultError(await call(captured, "notes_read", { address: "@model/private.md" }, ctx)).code, "not_found", "switched model does not fall back to previous notebook");
 		await call(captured, "notes_write", { address: "@model/private.md", content: "second model note" }, ctx);
-		const listed = resultData<NotesListData>(await call(captured, "notes_list", {}, ctx));
-		assert.deepEqual(listed.files.map((row) => row.address).sort(), ["@model/private.md", "@self/private.md"]);
+		const listed = resultText(await call(captured, "notes_list", {}, ctx));
+		assert.match(listed, /^2 notes\n/);
+		assert.ok(listed.includes("- @model/private.md"));
+		assert.ok(listed.includes("- @self/private.md"));
 		const boot = await explicitBoot(ctx, "test-window", undefined);
 		assert.ok(boot.includes("@model/private.md"));
 		assert.equal(boot.includes("@models/first-model/private.md"), false);
 		assert.match(resultRead(await call(captured, "notes_read", { address: "@models/first-model/private.md" }, ctx)).content, /first model note$/);
-		const refused = resultError(await call(captured, "notes_update", { address: "@models/first-model/private.md", crumpled: true }, ctx));
+		const refused = resultTextError(await call(captured, "notes_update", { address: "@models/first-model/private.md", crumpled: true }, ctx));
 		assert.match(refused.message, /someone else's notebook/);
 		assert.match(readFileSync(join(root, "models/first-model/private.md"), "utf8"), /first model note$/);
 	});

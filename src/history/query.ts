@@ -1,8 +1,7 @@
 /** Stable-anchor paging, folding and literal matching. The operation supplies the full-response budget check. */
-import { Type, type Static } from "typebox";
 import { success, type Outcome } from "../result.js";
 import { compileSearchQueries, earliestMatchOffsetChars, prefixFit } from "../text-match.js";
-import { eventDocument, eventTimestampMs, filteredItems, matchesFilter, visibleItem, HistoryFoldedRowSchema, HistoryPageItemSchema, MAX_FOLD_TOOL_NAMES, MAX_FOLD_TOOL_NAME_CHARS, type HistoryEvent, type HistoryFilter, type HistoryFoldedRow, type HistoryPageItem, type HistoryProjection, type HistoryRole } from "./history.js";
+import { eventDocument, eventTimestampMs, filteredItems, matchesFilter, visibleItem, MAX_FOLD_TOOL_NAMES, MAX_FOLD_TOOL_NAME_CHARS, type HistoryEvent, type HistoryFilter, type HistoryFoldedRow, type HistoryPageItem, type HistoryProjection, type HistoryRole } from "./history.js";
 
 type Candidate = { event: HistoryEvent; session?: string; matchOffset?: number; preview?: HistoryPageItem; before?: HistoryFoldedRow; neighbors?: { events: HistoryEvent[]; index: number } };
 type PreparedSelection = { candidates: Candidate[]; tail?: HistoryFoldedRow; multi?: boolean; discarded?: boolean; forward?: boolean };
@@ -15,16 +14,8 @@ export function markMultiPage(page: HistoryPage): HistoryPage {
 
 export type HistorySelection = HistoryFilter & { session?: string; limit?: number; query?: string[]; context?: number };
 
-export const HistoryPageSchema = Type.Object({
-	notice: Type.Optional(Type.String()),
-	items: Type.Array(HistoryPageItemSchema),
-	folded_after: Type.Optional(HistoryFoldedRowSchema),
-	has_older: Type.Boolean(),
-	has_newer: Type.Boolean(),
-}, { additionalProperties: false });
-
 /** One whole page payload, before it becomes an outcome. */
-export type HistoryPage = Static<typeof HistoryPageSchema>;
+export type HistoryPage = { notice?: string; items: HistoryPageItem[]; folded_after?: HistoryFoldedRow; has_older: boolean; has_newer: boolean };
 /** A caller's budget rejected even the shortest page; tool limits and refusal copy belong to the caller. */
 export type HistoryPageResult = Outcome<HistoryPage> | { ok: false; pageTooLarge: { count: number; multi: boolean } };
 

@@ -254,10 +254,11 @@ test("named projects read/list/search with root and sibling receipts, without to
 	assert.match(notesRead.render(success(read)), /Same-basename projects: api \(/);
 	const listed = data(await notesList.execute({ glob: "@projects/*/**" }, toolContext(own)));
 	assert.deepEqual(listed.files.map(row => [row.address, row.project_root]).sort(), [["@projects/api-1/decision.md", second], ["@projects/api/decision.md", first]].sort());
-	assert.equal(Check(notesList.outputSchema, listed), true);
+	assert.equal("outputSchema" in notesList, false);
+	assert.match(notesList.render(success(listed)), /@projects\/api-1\/decision\.md/);
 	const searched = data(await notesList.execute({ glob: "@projects/api-1/**", query: "needle" }, toolContext(own)));
 	assert.equal(searched.files[0]?.project_root, second);
-	assert.equal(Check(notesList.outputSchema, searched), true);
+	assert.match(notesList.render(success(searched)), /line 1 at offset_chars 0: needle second/);
 	assert.equal(readFileSync(file, "utf8"), before, "named-notebook reads never rewrite access metadata");
 });
 

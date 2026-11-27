@@ -24,9 +24,8 @@ import {
 	makeExtension,
 	manager,
 	noticesOf,
-	resultData,
 	resultJson,
-	resultRead,
+	resultText,
 	runContextHook,
 	runContextWithSystemHook,
 	runHandlers,
@@ -72,11 +71,11 @@ test("custom reset marker removes old provider context while history remains sea
 	assert.ok(oldWindow);
 	const oldSeq = windows[0]?.items.find((item) => item.text.includes("OLD-UNIQUE-TRANSCRIPT"))?.seq;
 	assert.ok(oldSeq);
-	const read = resultRead(await call(captured, "history_read", { seq: oldSeq }, ctx));
-	assert.match(read.content, /OLD-UNIQUE-TRANSCRIPT/);
-	const found = resultData<{ items: Array<{ seq: number }> }>(await call(captured, "history_list", { query: "needle" }, ctx));
-	assert.equal(found.items.length, 1);
-	assert.equal(found.items[0]?.seq, oldSeq);
+	const read = resultText(await call(captured, "history_read", { seq: oldSeq }, ctx));
+	assert.match(read, /OLD-UNIQUE-TRANSCRIPT/);
+	const found = resultText(await call(captured, "history_list", { query: "needle" }, ctx));
+	assert.match(found, new RegExp(`seq ${oldSeq} \\| user`));
+	assert.match(found, /\bneedle\b/);
 });
 
 test("a checkpoint-backed reset projects from its boot and drops the empty compaction wrapper", async () => {

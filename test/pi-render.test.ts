@@ -8,7 +8,7 @@ import { initTheme, type AgentToolResult, type Theme } from "@earendil-works/pi-
 import { Box, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { emptyBrainRenderers, notesReadRenderers, notesUpdateRenderers, notesWriteRenderers } from "../plugins/pi/render.js";
 import { success, type Outcome } from "../src/result.js";
-import { wireResult } from "../src/tools/result.js";
+import { wireResult, type WireResult } from "../src/tools/result.js";
 
 /** Flat theme for content assertions; strikethrough marks its text so crumple stays visible. */
 const flatTheme = {
@@ -20,6 +20,10 @@ const flatTheme = {
 
 function toolResult<T, D = undefined>(outcome: Outcome<T>, details?: D): AgentToolResult<D> {
 	return { content: [{ type: "text", text: "receipt" }], structuredContent: wireResult(outcome) as never, isError: !outcome.ok, details: details as D };
+}
+
+function receiptResult<T>(outcome: Outcome<T>, diff?: string): AgentToolResult<{ receipt: WireResult<T>; diff?: string }> {
+	return { content: [{ type: "text", text: "receipt" }], isError: !outcome.ok, details: { receipt: wireResult(outcome), ...(diff ? { diff } : {}) } };
 }
 
 function jsonResult(value: unknown, isError = false): AgentToolResult<unknown> {
@@ -93,10 +97,13 @@ test("real policy receipts keep policy and budget warnings visible in collapsed 
 	t.after(() => rmSync(home, { recursive: true, force: true }));
 	const context = notesToolContext({ home, sessionId: "render", projectKey: "render", agent: "root", model: "test" }, home);
 	const writeArgs = { address: "custom", content: "😀".repeat(3), budget: 2, pinned: true, readonly: false };
-	const written = toolResult(await notesWrite.execute(writeArgs, context));
+	const written = receiptResult(await notesWrite.execute(writeArgs, context));
 	const updateArgs = { address: "custom", readonly: true, edits: [{ oldText: "😀".repeat(3), newText: "😀".repeat(4) }] };
-	const updated = toolResult(await notesUpdate.execute(updateArgs, context));
+	const updated = receiptResult(await notesUpdate.execute(updateArgs, context));
 	const read = toolResult(await notesRead.execute({ address: "custom", max_chars: 10 }, context));
+	assert.equal(written.structuredContent, undefined);
+	assert.equal(updated.structuredContent, undefined);
+	assert.ok(read.structuredContent);
 	for (const expanded of [false, true]) {
 		const views = [
 			{ component: notesWriteRenderers.renderResult(written, { expanded }, flatTheme, { args: writeArgs }), locked: false, count: 3 },
@@ -113,7 +120,7 @@ test("real policy receipts keep policy and budget warnings visible in collapsed 
 
 test("notes_update expanded diff goes through the host's diff renderer", () => {
 	initTheme();
-	const result = toolResult(success({ address: "a.md", change_kind: "body" }), { diff: " 1 old\n-2 gone\n+2 here" });
+	const result = receiptResult(success({ address: "a.md", change_kind: "body" as const, pinned: false, budget: 100, readonly: false, warnings: [] }), " 1 old\n-2 gone\n+2 here");
 	const component = notesUpdateRenderers.renderResult(result, { expanded: true }, flatTheme, { args: { address: "a.md" } });
 	const text = lines(component);
 	assert.ok(text.includes("a.md"));

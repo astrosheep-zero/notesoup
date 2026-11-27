@@ -7,11 +7,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { once } from "node:events";
 import { execFileSync, spawn } from "node:child_process";
-import { Check } from "typebox/value";
 import { createNotesStore, projectKey, type NotesIdentity } from "../src/notes/index.js";
 import { abandonDream, dreamBegin, dreamEnd, dreamForget, dreamingIdentity, type DreamState } from "../src/tools/dream.js";
 import { notesRead, notesUpdate, notesWrite } from "../src/tools/notes.js";
 import { notesToolContext } from "../src/tools/notes-context.js";
+import { TOOL_OUTPUT_MAX_BYTES } from "../src/tools/output.js";
 
 function fixture(t: test.TestContext) {
 	const home = mkdtempSync(join(tmpdir(), "dream-tools-"));
@@ -149,7 +149,6 @@ test("dream_begin reports the stored access, and dream reads do not refresh it",
 
 	const first = await dreamBegin.execute({}, me, state);
 	assert.ok(first.ok);
-	assert.equal(Check(dreamBegin.outputSchema, first.data), true);
 	const row = first.data.files[0]!;
 	assert.equal(row.address, "@projects/alpha/stale.md");
 	assert.equal(Date.parse(row.last_accessed), Date.parse(old), "the dream shows the pre-dream access");
@@ -174,6 +173,23 @@ test("dream_begin reports the stored access, and dream reads do not refresh it",
 	assert.equal(Date.parse(third.data.files[0]!.last_accessed), after.meta.lastAccessed);
 	assert.ok(after.meta.lastAccessed > Date.parse(old));
 	assert.ok((await dreamEnd.execute({}, me, state)).ok);
+});
+
+test("dream_begin bounds the complete rendered snapshot, not JSON", async (t) => {
+	const { as } = fixture(t);
+	const me = as("s", "alpha"), state: DreamState = {};
+	t.after(() => abandonDream(state));
+	const store = createNotesStore(me);
+	for (let i = 0; i < 120; i++) await store.write(`@project/note-${i}`, "body", { description: "\\".repeat(160) });
+	const result = await dreamBegin.execute({}, me, state);
+	assert.ok(result.ok);
+	const text = dreamBegin.render(result);
+	assert.ok(Buffer.byteLength(text) <= TOOL_OUTPUT_MAX_BYTES);
+	assert.ok(Buffer.byteLength(JSON.stringify(result.data)) > TOOL_OUTPUT_MAX_BYTES, "JSON is not charged");
+	assert.ok(result.data.more > 0);
+	assert.equal(result.data.files.length + result.data.more, 120);
+	assert.match(text, /^dreaming over alpha \(baseline [0-9a-f]+\)/);
+	assert.match(text, /more matching notes omitted/);
 });
 
 test("dream_begin refuses an unknown project", async (t) => {
@@ -223,20 +239,17 @@ test("named-project mutation receipts carry their project metadata and fit their
 	assert.ok(written.ok);
 	assert.equal(written.data.project_root, "/work/two/beta");
 	assert.deepEqual(written.data.project_siblings, [{ name: "beta", path: "/work/beta" }]);
-	assert.equal(Check(notesWrite.outputSchema, written.data), true, "notes_write accepts its own named-project receipt");
 
 	const updated = await notesUpdate.execute({ address: "@projects/beta-1/rule", edits: [{ oldText: "merged", newText: "done" }] }, ident());
 	assert.ok(updated.ok);
 	assert.equal(updated.data.project_root, "/work/two/beta");
 	assert.deepEqual(updated.data.project_siblings, [{ name: "beta", path: "/work/beta" }]);
-	assert.equal(Check(notesUpdate.outputSchema, updated.data), true, "notes_update accepts its own named-project receipt");
 
 	assert.ok((await notesUpdate.execute({ address: "@projects/beta-1/rule", crumpled: true }, ident())).ok);
 	const forgotten = await dreamForget.execute({ address: "@projects/beta-1/rule" }, me, state);
 	assert.ok(forgotten.ok);
 	assert.equal(forgotten.data.project_root, "/work/two/beta");
 	assert.deepEqual(forgotten.data.project_siblings, [{ name: "beta", path: "/work/beta" }]);
-	assert.equal(Check(dreamForget.outputSchema, forgotten.data), true, "dream_forget accepts its own named-project receipt");
 	assert.ok((await dreamEnd.execute({}, me, state)).ok);
 });
 

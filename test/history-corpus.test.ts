@@ -72,7 +72,6 @@ test("session schemas are optional and non-empty, while the current projection k
 	}
 	const p = projection();
 	const page = await historyList.execute({ limit: 1 }, p);
-	assert.ok(Check(historyList.outputSchema, page.ok ? page.data : page));
 	assert.equal("session" in data(page).items[0]!, false);
 	assert.equal(data(page).has_older, true);
 	assert.match(historyList.render(page), /^seq 5 \| user/);
@@ -135,8 +134,6 @@ test("all single-session recipes preserve the resolved identity, including folde
 	assert.equal(data(read).session, "claude:target-session");
 	assert.match(historyRead.render(read), /^session claude:target-session \| seq 3 \| user/);
 	assert.match(historyRead.render(read), /neighborhood.*"session":"claude:target-session"/);
-	assert.ok(Check(historyRead.outputSchema, data(read)));
-	assert.ok(Check(historyList.outputSchema, data(foldPage)));
 });
 
 test("recipes expand a fold at seq 1 and read its neighborhood from the start", async () => {
@@ -215,7 +212,6 @@ test("wildcard query merges every role chronologically, limits from either end, 
 	const harness = data(await historyList.execute({ session: "claude:*", query: "needle" }, ctx));
 	assert.ok(harness.items.every((item) => "session" in item && item.session === "claude:claude-one"));
 	assert.equal(data(await historyList.execute({ session: "pi:absent*", query: "needle" }, ctx)).items.length, 0);
-	assert.ok(Check(historyList.outputSchema, page));
 	assert.match(historyList.render(result), /session pi:pi-one \| seq 1 \| user/);
 });
 
@@ -251,7 +247,6 @@ test("query-less wildcards browse recent sessions, normalize empty queries, and 
 		]);
 		assert.equal(page.has_older, false);
 		assert.equal(page.has_newer, false);
-		assert.ok(Check(historyList.outputSchema, page));
 	}
 	const harness = data(await historyList.execute({ session: "claude:*" }, ctx));
 	assert.deepEqual(harness.items.map((item) => item.session), ["claude:claude-one"]);
@@ -398,12 +393,11 @@ test("DSH service descriptors participate in resolution/search only when supplie
 	assert.equal((await corpus.sessions()).filter((session) => session.harness === "pi" && session.id === "pi-one").length, 1);
 });
 
-test("oversized cross-session reads/searches obey both wire budgets and retain canonical identities", async () => {
+test("oversized cross-session reads/searches obey the rendered text budget and retain canonical identities", async () => {
 	const p = projection("😀".repeat(40_000));
 	const ctx = context([descriptor("codex", "long-id", p)]);
 	const list = await historyList.execute({ session: "*", query: "😀", max_chars_per_item: 50_000, limit: 500 }, ctx);
 	const page = data(list);
-	assert.ok(Buffer.byteLength(JSON.stringify(page)) <= TOOL_OUTPUT_MAX_BYTES);
 	assert.ok(Buffer.byteLength(historyList.render(list)) <= TOOL_OUTPUT_MAX_BYTES);
 	assert.equal(page.items.length, 1);
 	assert.equal(page.has_older, true);
@@ -412,12 +406,10 @@ test("oversized cross-session reads/searches obey both wire budgets and retain c
 	assert.ok("seq" in item && item.truncated);
 	assert.equal(item.session, "codex:long-id");
 	const read = await historyRead.execute({ session: item.session, seq: item.seq, max_chars: 50_000 }, ctx);
-	assert.ok(Buffer.byteLength(JSON.stringify(data(read))) <= TOOL_OUTPUT_MAX_BYTES);
 	assert.ok(Buffer.byteLength(historyRead.render(read)) <= TOOL_OUTPUT_MAX_BYTES);
 	assert.equal(data(read).session, "codex:long-id");
 	assert.ok(data(read).next_offset_chars! > 0);
 	const overview = await historyList.execute({ session: "*", max_chars_per_item: 50_000 }, ctx);
-	assert.ok(Buffer.byteLength(JSON.stringify(data(overview))) <= TOOL_OUTPUT_MAX_BYTES);
 	assert.ok(Buffer.byteLength(historyList.render(overview)) <= TOOL_OUTPUT_MAX_BYTES);
 	assert.equal(data(overview).items.length, 1);
 	assert.equal(data(overview).has_older, false);
@@ -455,7 +447,6 @@ test("cross-session Claude gaps are visible even on an empty page, budgeted, and
 	const emptyText = historyList.render(empty);
 	assert.ok(emptyText.includes(data(empty).notice!), "the gap notice survives an empty page");
 	const list = await historyList.execute({ session: "claude:*", query: "needle", max_chars_per_item: 50_000 }, f.ctx);
-	assert.ok(Buffer.byteLength(JSON.stringify(data(list))) <= TOOL_OUTPUT_MAX_BYTES);
 	assert.ok(Buffer.byteLength(historyList.render(list)) <= TOOL_OUTPUT_MAX_BYTES);
 	const hit = data(list).items[0]!;
 	assert.ok("seq" in hit);
@@ -464,7 +455,6 @@ test("cross-session Claude gaps are visible even on an empty page, budgeted, and
 	assert.match(data(read).notice!, /history is incomplete/);
 	assert.ok(data(read).text.startsWith("needle"));
 	assert.ok(!data(read).text.includes("missing ancestor"));
-	assert.ok(Buffer.byteLength(JSON.stringify(data(read))) <= TOOL_OUTPUT_MAX_BYTES);
 	assert.ok(Buffer.byteLength(historyRead.render(read)) <= TOOL_OUTPUT_MAX_BYTES);
 });
 

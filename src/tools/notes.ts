@@ -5,11 +5,11 @@ import { effectiveNotePolicy, noteBudgetWarnings } from "../notes/policy.js";
 import { Type, type Static } from "typebox";
 import { localIso } from "../notes/frontmatter.js";
 import { isFilesystemError } from "../notes/fs-error.js";
-import { createNotesStore, NoteError, noteIdentity, type NoteChange, type NoteMeta, type NoteQueryStatus, type NoteRow } from "../notes/index.js";
+import { compareNoteRows, createNotesStore, NoteError, noteIdentity, type NoteChange, type NotePolicy, type NoteMeta, type NoteQueryStatus, type NoteRow } from "../notes/index.js";
 import { TOOL_OUTPUT_LIMIT } from "./output.js";
 import { failure, success, type Outcome } from "../result.js";
 import { InvalidQueryError, prefixFit, searchQueries } from "../text-match.js";
-import { fitsResult, resultSchema, readTextWindow, renderOutcome, renderTextWindow, structuredBytes, TextWindowRequestSchema, TextWindowSchema } from "./result.js";
+import { fitsResult, fitsText, resultSchema, readTextWindow, renderOutcome, renderTextWindow, structuredBytes, TextWindowRequestSchema, TextWindowSchema } from "./result.js";
 import { searchQuery } from "./schema.js";
 import { notesIdentityForCall, type NotesToolContext } from "./notes-context.js";
 
@@ -145,42 +145,9 @@ export const NoteIdentitySchema = {
 	...ProjectReceiptSchema,
 };
 
-export const ListedFileSchema = Type.Object({
-	...NoteIdentitySchema,
-	...PolicySchema,
-	...WarningsSchema,
-	updated_at: Type.String(),
-	crumpled_at: Type.Optional(Type.String()),
-	description: Type.Optional(Type.String()),
-}, { additionalProperties: false });
-
-const MatchSchema = Type.Object({
-	line: Type.Integer(),
-	text: Type.String(),
-	offset_chars: Type.Integer(),
-}, { additionalProperties: false });
-
-export const SnapshotSchema = {
-	more: Type.Integer({ description: "How many more were left out." }),
-	namespaces_unavailable: Type.Array(Type.String(), { description: "Unreadable notebooks or notes." }),
-};
-
-export const NotesWriteDataSchema = Type.Object({
-	...NoteIdentitySchema,
-	...PolicySchema,
-	...WarningsSchema,
-	outcome: Type.Union([Type.Literal("created"), Type.Literal("overwrote"), Type.Literal("uncrumpled")]),
-}, { additionalProperties: false });
-export type NotesWriteData = Static<typeof NotesWriteDataSchema>;
-
-export const NotesUpdateDataSchema = Type.Object({
-	...NoteIdentitySchema,
-	...PolicySchema,
-	...WarningsSchema,
-	change_kind: Type.Union([Type.Literal("none"), Type.Literal("body"), Type.Literal("metadata"), Type.Literal("moved")]),
-	rename_from: Type.Optional(Type.String()),
-}, { additionalProperties: false });
-export type NotesUpdateData = Static<typeof NotesUpdateDataSchema>;
+type NoteReceipt = ReturnType<typeof noteIdentity> & NotePolicy & { warnings: string[] };
+export type NotesWriteData = NoteReceipt & { outcome: "created" | "overwrote" | "uncrumpled" };
+export type NotesUpdateData = NoteReceipt & { change_kind: NoteChange["kind"] | "moved"; rename_from?: string };
 
 export const NotesReadDataSchema = Type.Object({
 	...NoteIdentitySchema,
@@ -190,18 +157,11 @@ export const NotesReadDataSchema = Type.Object({
 }, { additionalProperties: false });
 export type NotesReadData = Static<typeof NotesReadDataSchema>;
 
-export const NotesListDataSchema = Type.Object({
-	files: Type.Array(Type.Object({
-		...ListedFileSchema.properties,
-		matches: Type.Optional(Type.Array(MatchSchema)), more_matches: Type.Optional(Type.Integer({ minimum: 1 })),
-	}, { additionalProperties: false })),
-	...SnapshotSchema,
-}, { additionalProperties: false });
-export type NotesListData = Static<typeof NotesListDataSchema>;
-type ListedFile = Static<typeof ListedFileSchema>;
-type SearchFile = ListedFile & { matches: Static<typeof MatchSchema>[]; more_matches?: number };
-
-type Snapshot<T> = Omit<NotesListData, "files"> & { files: T[] };
+export type ListedFile = NoteReceipt & { updated_at: string; crumpled_at?: string; description?: string };
+type Match = { line: number; text: string; offset_chars: number };
+type SearchFile = ListedFile & { matches: Match[]; more_matches?: number };
+export type Snapshot<T> = { files: T[]; more: number; namespaces_unavailable: string[] };
+export type NotesListData = Snapshot<ListedFile & { matches?: Match[]; more_matches?: number }>;
 
 /** Keep identities intact. Only search previews may shrink to make the first row fit. */
 export function snapshot<T extends { address: string }>(
@@ -214,7 +174,7 @@ export function snapshot<T extends { address: string }>(
 	const files: T[] = [];
 	const data = (selected: T[]): Snapshot<T> => ({ files: selected, more: rows.length - selected.length, namespaces_unavailable: status.namespacesUnavailable });
 	const render = (outcome: Outcome<Snapshot<T>>) => renderOutcome(outcome, renderData);
-	const fits = (item: T) => fitsResult(success(data([...files, item])), render);
+	const fits = (item: T) => fitsText(render(success(data([...files, item]))));
 	for (const item of rows.slice(0, limit)) {
 		if (fits(item)) {
 			files.push(item);
@@ -228,7 +188,7 @@ export function snapshot<T extends { address: string }>(
 		break;
 	}
 	const outcome = success(data(files));
-	return fitsResult(outcome, render) ? outcome : failure("output_too_large", `The list of unreachable notebooks is itself over ${TOOL_OUTPUT_LIMIT}; narrow \`glob\` to fewer notebooks.`);
+	return fitsText(render(outcome)) ? outcome : failure("output_too_large", `The list of unreachable notebooks is itself over ${TOOL_OUTPUT_LIMIT}; narrow \`glob\` to fewer notebooks.`);
 }
 
 export function listedFile(row: Pick<NoteRow, "address" | "meta"> & { body?: string; warnings?: string[] }, identity: NotesIdentity): ListedFile {
@@ -245,7 +205,7 @@ function renderWriteData(data: NotesWriteData): string {
 export const notesWrite = {
 	name: "notes_write", label: "Notes write",
 	description: "Take a fresh page and write it — or rip out the old one and write it again. Title it for what's inside and when you'll reach for it.",
-	parameters: notesWriteParameters, outputSchema: resultSchema(NotesWriteDataSchema), executionMode: "sequential",
+	parameters: notesWriteParameters, executionMode: "sequential",
 	async execute(params: Static<typeof notesWriteParameters>, context: NotesToolContext): Promise<Outcome<NotesWriteData>> {
 		try {
 			const identity = notesIdentityForCall(context, params.cwd);
@@ -278,7 +238,7 @@ function renderUpdateData(data: NotesUpdateData): string {
 export const notesUpdate = {
 	name: "notes_update", label: "Notes update",
 	description: "Work on a page you already have: cross out and rewrite lines, move it, pin it, lock it, give it more paper, crumple it. Keep every page true to now: wrong, stale, or no-longer-mattering lines get rewritten or struck where they stand. The page stays one page.",
-	parameters: notesUpdateParameters, outputSchema: resultSchema(NotesUpdateDataSchema), executionMode: "sequential",
+	parameters: notesUpdateParameters, executionMode: "sequential",
 	async execute(params: Static<typeof notesUpdateParameters>, context: NotesToolContext, onChange?: (change: NoteChange) => void): Promise<Outcome<NotesUpdateData>> {
 		try {
 			const identity = notesIdentityForCall(context, params.cwd);
@@ -303,7 +263,7 @@ function renderReadData(data: NotesReadData): string {
 
 export const notesRead = {
 	name: "notes_read", label: "Notes read",
-	description: "Read a page. Long ones come a stretch at a time; follow `next_offset_chars`.",
+	description: "Read a page. If cut short, continue at the shown `offset_chars` (`next_offset_chars` in structured results).",
 	parameters: notesReadParameters, outputSchema: resultSchema(NotesReadDataSchema),
 	async execute(params: Static<typeof notesReadParameters>, context: NotesToolContext): Promise<Outcome<NotesReadData>> {
 		try {
@@ -315,7 +275,8 @@ export const notesRead = {
 			if (params.offset_chars !== undefined && params.offset_chars > totalChars) return failure("invalid_offset", `This note ends at char ${totalChars}; offset_chars ${params.offset_chars} is past the last word.`);
 			const metadata = noteMetadata(note.meta, resolved.address);
 			const warnings = noteBudgetWarnings(note.body, metadata);
-			return readTextWindow(note.body, params.offset_chars, params.max_chars, (window) => ({ ...resolved, metadata, warnings, ...window }), (result) => renderOutcome(result, renderReadData));
+			const render = (result: Outcome<NotesReadData>) => renderOutcome(result, renderReadData);
+			return readTextWindow(note.body, params.offset_chars, params.max_chars, (window) => ({ ...resolved, metadata, warnings, ...window }), render, (result) => fitsResult(result, render));
 		} catch (error) { return failureOf(error); }
 	},
 	render: (result: Outcome<NotesReadData>): string => renderOutcome(result, renderReadData),
@@ -330,7 +291,7 @@ export const notesListParameters = Type.Object({
 	cwd: CWD_PARAMETER,
 }, { additionalProperties: false });
 
-export function renderListData(data: Snapshot<NotesListData["files"][number] & { last_accessed?: string }>): string {
+export function renderListData<T extends NotesListData["files"][number] & { last_accessed?: string }>(data: Snapshot<T>, renderMore: (more: number, files: T[]) => string = (more) => `${more} more matching notes omitted; narrow with glob`): string {
 	const lines = [`${data.files.length} ${data.files.length === 1 ? "note" : "notes"}`];
 	for (const file of data.files) {
 		const fields = [file.description === undefined ? `- ${renderIdentity(file)}` : `- ${renderIdentity(file)} — ${file.description}`, renderPolicy(file), `updated ${file.updated_at}`];
@@ -341,7 +302,7 @@ export function renderListData(data: Snapshot<NotesListData["files"][number] & {
 		lines.push(...file.warnings.map(warning => `  ${warning}`));
 		for (const match of file.matches ?? []) lines.push(`  line ${match.line} at offset_chars ${match.offset_chars}: ${match.text}`);
 	}
-	if (data.more > 0) lines.push(`${data.more} more matching notes omitted; narrow with glob`);
+	if (data.more > 0) lines.push(renderMore(data.more, data.files));
 	for (const namespace of data.namespaces_unavailable) lines.push(`${namespace} could not be read`);
 	return lines.join("\n");
 }
@@ -371,8 +332,8 @@ function fitSearchFile(file: SearchFile, fits: (candidate: SearchFile) => boolea
 
 export const notesList = {
 	name: "notes_list", label: "Notes list",
-	description: "List or search notes, newest pages on top. A query matches literal text (ignoring case) and returns hit lines and read offsets. One pass; `more` counts pages left on the pile — narrow `glob`.",
-	parameters: notesListParameters, outputSchema: resultSchema(NotesListDataSchema),
+	description: "List or search notes, newest first. A query matches literal text (ignoring case) and returns hit lines and read offsets. If notes were omitted, narrow `glob`.",
+	parameters: notesListParameters,
 	async execute(params: Static<typeof notesListParameters>, context: NotesToolContext): Promise<Outcome<NotesListData>> {
 		try {
 			const queries = searchQueries(params.query);
@@ -385,7 +346,7 @@ export const notesList = {
 				return snapshot(rows.map(row => listedFile(row, identity)), limit, status, renderListData);
 			}
 			const { rows, status } = await store.searchWithStatus(queries, { glob, crumpled });
-			const files = rows.sort((a, b) => b.meta.updatedAt - a.meta.updatedAt || a.address.localeCompare(b.address)).map(row => keepMatches({
+			const files = rows.sort(compareNoteRows).map(row => keepMatches({
 				...listedFile(row, identity),
 				matches: row.matches.map(match => ({ line: match.line, text: match.text, offset_chars: match.offsetChars })),
 			}, params.max_matches_per_file));

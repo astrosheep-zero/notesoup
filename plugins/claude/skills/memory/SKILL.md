@@ -38,9 +38,32 @@ Keep notes focused on what is true now; if a piece of past context still matters
 
 ## Finding things again
 
+### Notes
+
 In `notes_list`, omit `glob` for this session and the current shared notebooks. Use `**` for all notebooks or `@sessions/*/**` for all sessions.
 
 - **A note**: add `glob` to narrow where `notes_list` looks, and `query` if you remember a phrase. Then use `notes_read` with the address and, for a match, its `offset_chars`.
+### Shared search and read conventions
+
+Queries look for literal text, ignoring case. A list of phrases matches any one of them.
+
+Both list tools report omissions and partial previews. A truncated result is not the whole
+record.
+
+Read offsets count Unicode code points relative to the body or event document, not the
+presentation header.
+
+Continue an incomplete read at the offset named in its trailing notice. A concurrent edit can
+change a note's offsets.
+
+All shared tools return text. On supported hosts, `notes_read` also returns the note body
+`text` without presentation markers, plus `next_offset_chars`, metadata and warnings.
+
+When carrying a reference into another window, save its full address or event identity, not just
+a quotation; you can retrieve the text again.
+
+### History
+
 - **Something that happened**: `history_list` browses or searches this session's events. Add `context: 1` with a `query` to include neighboring events. Use `history_read` with the seq for the whole event.
 - **An earlier window**: use its seq range from the boot window tree with `history_list`'s exclusive `after` / `before` bounds, or search for a remembered phrase. With `after` you page forward; otherwise you page back from the newest eligible end.
 - **Another session**: pass `session: "<id-or-prefix>"` or `"pi:<id>"`, `"claude:<id>"`, `"codex:<id>"`, `"dsh:<id>"`. An unqualified selector checks this harness first. If ambiguous, use a longer ID or a harness prefix; never pick a candidate blindly.
@@ -64,6 +87,6 @@ Before a long or risky step, or when room runs low, keep session notes named for
 
 ## When a tool is missing or refuses
 
-A refusal returns `{ error, code }`; read `error` before retrying.
+A refusal displays `error: <code>: <message>`; read the message before retrying. `notes_read` also supplies `{ error, code }` where structured results are available.
 
 If a `notes_*` or `history_*` tool is absent or fails at the host level, do not imitate it: no filesystem tools on `@` addresses, and no reading or editing note storage or session files directly. Use the tools that remain, tell the human which one is missing, and keep essential state in the reply.

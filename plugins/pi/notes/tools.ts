@@ -5,6 +5,7 @@ import { notesIdentityFromPi } from "./adapter.js";
 import { notesReadRenderers, notesUpdateRenderers, notesWriteRenderers } from "../render.js";
 import { DREAM_NAMESPACE, NOTES_NAMESPACE, registerOperation } from "../tool-result.js";
 import type { NoteChange } from "../../../src/notes/index.js";
+import { wireResult } from "../../../src/tools/result.js";
 import { notesToolContext } from "../../../src/tools/notes-context.js";
 
 function renderDiff(change: NoteChange): string {
@@ -27,11 +28,14 @@ export function registerNotesTools(pi: ExtensionAPI) {
 	};
 	const identity = (ctx: ExtensionContext) => dreamingIdentity(notesIdentityFromPi(ctx), dreamOf(ctx));
 	const toolContext = (ctx: ExtensionContext) => notesToolContext(identity(ctx), ctx.cwd);
-	registerOperation(pi, notesWrite, (params, ctx) => notesWrite.execute(params, toolContext(ctx)), NOTES_NAMESPACE, notesWriteRenderers);
+	registerOperation(pi, notesWrite, async (params, ctx) => {
+		const outcome = await notesWrite.execute(params, toolContext(ctx));
+		return { ...outcome, details: { receipt: wireResult(outcome) } };
+	}, NOTES_NAMESPACE, notesWriteRenderers);
 	registerOperation(pi, notesUpdate, async (params, ctx) => {
 		let diff = "";
 		const outcome = await notesUpdate.execute(params, toolContext(ctx), (change) => { diff = renderDiff(change); });
-		return diff ? { ...outcome, details: { diff } } : outcome;
+		return { ...outcome, details: { receipt: wireResult(outcome), ...(diff ? { diff } : {}) } };
 	}, NOTES_NAMESPACE, notesUpdateRenderers);
 	registerOperation(pi, notesRead, (params, ctx) => notesRead.execute(params, toolContext(ctx)), NOTES_NAMESPACE, notesReadRenderers);
 	registerOperation(pi, notesList, (params, ctx) => notesList.execute(params, toolContext(ctx)), NOTES_NAMESPACE);

@@ -2,6 +2,7 @@
 import { renderDiff, type AgentToolResult, type Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Text, TruncatedText, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import type { Static } from "typebox";
+import type { WireError, WireResult } from "../../src/tools/result.js";
 import type { NotePolicy } from "../../src/notes/index.js";
 import type { NotesReadData, NotesUpdateData, NotesWriteData } from "../../src/tools/notes.js";
 import { notesReadParameters, notesUpdateParameters, notesWriteParameters } from "../../src/tools/notes.js";
@@ -12,11 +13,9 @@ type CallContext<TArgs> = { args: TArgs };
 /** Expanded bodies show this many lines before a "more lines" marker; the full text is in the receipt. */
 const EXPANDED_LINE_CAP = 80;
 
-type WireError = { error: string; code: string };
-
-/** structuredContent is wireResult(outcome): the data itself, or {error, code}. Old sessions may lack it. */
+/** Receipts are wireResult(outcome), stored in mutation details or notes_read structuredContent. */
 function wireOf<T>(result: AgentToolResult<unknown>): { data?: T; error?: WireError } {
-	const sc = result.structuredContent;
+	const sc = result.structuredContent ?? (result.details as { receipt?: unknown } | undefined)?.receipt;
 	if (sc !== null && typeof sc === "object" && !Array.isArray(sc)) {
 		const obj = sc as Record<string, unknown>;
 		if (typeof obj.error === "string") return { error: { error: obj.error, code: typeof obj.code === "string" ? obj.code : "error" } };
@@ -76,10 +75,11 @@ function noteResult(head: string, policy: Partial<NotePolicy> | undefined, warni
 	return result;
 }
 
+export type NotesWriteDetails = { receipt: WireResult<NotesWriteData> };
 export type NotesWriteArgs = Static<typeof notesWriteParameters>;
 export const notesWriteRenderers = {
 	renderCall: (args: NotesWriteArgs, theme: Theme): Component => callLine(theme, "notes_write", args.address),
-	renderResult(result: AgentToolResult<undefined>, options: { expanded: boolean }, theme: Theme, context: CallContext<NotesWriteArgs>): Component {
+	renderResult(result: AgentToolResult<NotesWriteDetails | undefined>, options: { expanded: boolean }, theme: Theme, context: CallContext<NotesWriteArgs>): Component {
 		const { data, error } = wireOf<NotesWriteData>(result);
 		if (error) return errorComponent(theme, error, options.expanded);
 		if (!data) return receiptFallback(result, theme);
@@ -91,7 +91,7 @@ export const notesWriteRenderers = {
 };
 
 export type NotesUpdateArgs = Static<typeof notesUpdateParameters>;
-export type NotesUpdateDetails = { diff?: string };
+export type NotesUpdateDetails = { receipt: WireResult<NotesUpdateData>; diff?: string };
 export const notesUpdateRenderers = {
 	renderCall(args: NotesUpdateArgs, theme: Theme): Component {
 		let suffix = "";

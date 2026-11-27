@@ -86,12 +86,12 @@ test("tools set policy, validate values, and visibly report effective policy and
 		}
 	}
 	const written = await notesWrite.execute({ address: "custom", content: "😀".repeat(2), budget: 2, pinned: true, readonly: true }, context);
-	assert.equal(Check(notesWrite.outputSchema, wireResult(written)), true);
+	assert.equal("outputSchema" in notesWrite, false);
 	assert.deepEqual(data(written).warnings, [], "2 astral characters are within budget");
 	assert.equal(data(written).budget, 2);
 	assert.match(notesWrite.render(written), /pinned true \| budget 2 \| readonly true/);
 	const updated = await notesUpdate.execute({ address: "custom", readonly: false, edits: [{ oldText: "😀".repeat(2), newText: "😀".repeat(3) }] }, context);
-	assert.equal(Check(notesUpdate.outputSchema, wireResult(updated)), true);
+	assert.equal("outputSchema" in notesUpdate, false);
 	assert.equal(data(updated).warnings.length, 1);
 	assert.match(notesUpdate.render(updated), /3 Unicode code points, over budget 2 — boil it down\./);
 	assert.equal((await notes.read("custom"))!.body, "😀".repeat(3), "over budget saves the entire body");
@@ -102,12 +102,11 @@ test("tools set policy, validate values, and visibly report effective policy and
 	assert.match(notesRead.render(read), /pinned true \| budget 2 \| readonly false/);
 	assert.match(notesRead.render(read), /Warning: note body is 3/);
 	const list = await notesList.execute({}, context);
-	assert.equal(Check(notesList.outputSchema, wireResult(list)), true);
+	assert.equal("outputSchema" in notesList, false);
 	assert.equal(data(list).files[0]!.pinned, true);
 	assert.match(notesList.render(list), /pinned true \| budget 2 \| readonly false/);
 	assert.match(notesList.render(list), /Warning: note body is 3/);
 	const search = await notesList.execute({ query: "😀", max_matches_per_file: 1 }, context);
-	assert.equal(Check(notesList.outputSchema, wireResult(search)), true);
 	assert.equal(data(search).files[0]!.budget, 2);
 	assert.match(notesList.render(search), /pinned true \| budget 2 \| readonly false/);
 	assert.match(notesList.render(search), /Warning: note body is 3/);

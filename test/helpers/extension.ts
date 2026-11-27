@@ -350,7 +350,27 @@ function isTextWindow(value: unknown): value is TextWindow {
 		(candidate.next_offset_chars === null || typeof candidate.next_offset_chars === "number");
 }
 
-/** Data of a successful outcome, asserting both the structured success and the non-error result. */
+/** Plain-text operation success, with no structured wire payload. */
+export function resultText(result: AgentToolResult<unknown>): string {
+	assert.ok(!result.isError, "expected a successful result");
+	assert.equal(result.structuredContent, undefined, "plain-text result has no structured payload");
+	const first = result.content[0];
+	assert.ok(first && first.type === "text", "tool result carries text");
+	return first.text;
+}
+
+/** Plain-text operation refusal, preserving its error code and message. */
+export function resultTextError(result: AgentToolResult<unknown>): OperationError {
+	assert.equal(result.isError, true, "expected a refusal");
+	assert.equal(result.structuredContent, undefined, "plain-text refusal has no structured payload");
+	const first = result.content[0];
+	assert.ok(first && first.type === "text", "tool result carries text");
+	const match = /^error: ([^:]+): ([\s\S]*)$/.exec(first.text);
+	assert.ok(match, "refusal carries a code and message");
+	return { code: match[1]!, message: match[2]! };
+}
+
+/** Data of a successful notes_read outcome, asserting both the structured success and the non-error result. */
 export function resultData<T>(result: AgentToolResult<unknown>): T {
 	const outcome = outcomeOf(result);
 	assert.equal("error" in outcome, false, `expected success, got refusal ${JSON.stringify(outcome)}`);

@@ -10,14 +10,13 @@ import test from "node:test";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { loadNotesSnapshot } from "../src/boot/snapshot.js";
 import { renderBootBlock } from "../src/boot/render.js";
-import type { DreamBeginData } from "../src/tools/dream.js";
 import { localIso } from "../src/notes/frontmatter.js";
 import { createNotesStore } from "../src/notes/index.js";
 import { listNotes, physicalPath, scopeDir } from "./helpers/notes.js";
 import { MAX_READ_WINDOW_CHARS, TOOL_OUTPUT_MAX_BYTES } from "../src/tools/output.js";
 import { notesUpdate } from "../src/tools/notes.js";
 import { notesToolContext } from "../src/tools/notes-context.js";
-import type { NotesListData, NotesReadData, NotesUpdateData } from "../src/tools/notes.js";
+import type { NotesReadData } from "../src/tools/notes.js";
 import {
 	assertWithinBudget,
 	call,
@@ -27,6 +26,8 @@ import {
 	resultData,
 	resultError,
 	resultRead,
+	resultText,
+	resultTextError,
 	runHandlers,
 } from "./helpers/extension.js";
 import { installExtensionTestHooks } from "./helpers/extension-test-environment.js";
@@ -68,18 +69,18 @@ for (const scanFails of [false, true]) {
 
 		const opening = call(captured, "dream_begin", {}, ctx);
 		await entered;
-		assert.equal(resultError(await call(captured, "dream_begin", {}, otherCtx)).code, "already_dreaming");
-		assert.equal(resultError(await call(captured, "dream_begin", {}, ctx)).code, "already_dreaming");
+		assert.equal(resultTextError(await call(captured, "dream_begin", {}, otherCtx)).code, "already_dreaming");
+		assert.equal(resultTextError(await call(captured, "dream_begin", {}, ctx)).code, "already_dreaming");
 		await runHandlers(captured, "session_shutdown", { type: "session_shutdown" }, ctx);
-		assert.equal(resultError(await call(captured, "dream_end", {}, ctx)).code, "not_dreaming");
+		assert.equal(resultTextError(await call(captured, "dream_end", {}, ctx)).code, "not_dreaming");
 
-		const newer = resultData<DreamBeginData>(await call(captured, "dream_begin", {}, otherCtx));
-		assert.equal(newer.project, other.projectKey, "another project can immediately begin after shutdown");
+		const newer = resultText(await call(captured, "dream_begin", {}, otherCtx));
+		assert.ok(newer.includes(other.projectKey), "another project can immediately begin after shutdown");
 		release();
-		assert.equal(resultError(await opening).code, "cancelled", "the stale opener cannot return success or resurrect state");
-		assert.equal(resultError(await call(captured, "dream_begin", {}, ctx)).code, "already_dreaming", "stale cleanup cannot unlock the newer dream");
-		assert.equal(resultError(await call(captured, "dream_end", {}, ctx)).code, "not_dreaming");
-		resultData(await call(captured, "dream_end", {}, otherCtx));
+		assert.equal(resultTextError(await opening).code, "cancelled", "the stale opener cannot return success or resurrect state");
+		assert.equal(resultTextError(await call(captured, "dream_begin", {}, ctx)).code, "already_dreaming", "stale cleanup cannot unlock the newer dream");
+		assert.equal(resultTextError(await call(captured, "dream_end", {}, ctx)).code, "not_dreaming");
+		resultText(await call(captured, "dream_end", {}, otherCtx));
 	});
 }
 
@@ -99,20 +100,18 @@ test("notes_list browses and searches recent-first snapshots", async () => {
 	put("@project/design.md", base + 2, "design\nThe NEEDLE");
 	put("unrelated.md", base + 4, "not a hit");
 
-	const listed = resultData<NotesListData>(await call(captured, "notes_list", { limit: 2 }, ctx));
-	assert.deepEqual(listed.files.map((file) => file.address), ["unrelated.md", "new.md"]);
-	assert.equal(listed.more, 2);
+	const listed = resultText(await call(captured, "notes_list", { limit: 2 }, ctx));
+	assert.match(listed, /2 notes\n- unrelated\.md[^\n]*\n- new\.md/);
+	assert.match(listed, /2 more matching notes omitted/);
 
-	const searched = resultData<NotesListData>(await call(captured, "notes_list", { query: "needle", limit: 2 }, ctx));
-	assert.deepEqual(searched.files.map((file) => [file.address, file.matches]), [
-		["new.md", [{ line: 1, text: "needle", offset_chars: 0 }]],
-		["@project/design.md", [{ line: 2, text: "The NEEDLE", offset_chars: 11 }]],
-	]);
-	assert.equal(searched.more, 1);
+	const searched = resultText(await call(captured, "notes_list", { query: "needle", limit: 2 }, ctx));
+	assert.match(searched, /- new\.md[^\n]*\n  line 1 at offset_chars 0: needle\n- @project\/design\.md/);
+	assert.match(searched, /line 2 at offset_chars 11: The NEEDLE/);
+	assert.match(searched, /1 more matching notes omitted/);
 
-	const narrowed = resultData<NotesListData>(await call(captured, "notes_list", { glob: "@project/**" }, ctx));
-	assert.deepEqual(narrowed.files.map((file) => file.address), ["@project/design.md"]);
-	assert.equal(narrowed.more, 0);
+	const narrowed = resultText(await call(captured, "notes_list", { glob: "@project/**" }, ctx));
+	assert.match(narrowed, /^1 note\n- @project\/design\.md/);
+	assert.doesNotMatch(narrowed, /more matching notes omitted/);
 });
 
 test("empty notes queries list scoped notes without fabricated matches", async () => {
@@ -126,10 +125,10 @@ test("empty notes queries list scoped notes without fabricated matches", async (
 	await call(captured, "notes_update", { address: "empty-query/hidden.md", crumpled: true }, ctx);
 	for (const crumpled of [false, true]) {
 		const filters = { glob: "empty-query/**", crumpled, limit: 1 };
-		const listed = resultData<NotesListData>(await call(captured, "notes_list", filters, ctx));
-		assert.deepEqual(resultData<NotesListData>(await call(captured, "notes_list", { ...filters, query: [] }, ctx)), listed);
+		const listed = resultText(await call(captured, "notes_list", filters, ctx));
+		assert.equal(resultText(await call(captured, "notes_list", { ...filters, query: [] }, ctx)), listed);
 	}
-	assert.match(resultError(await call(captured, "notes_list", { max_matches_per_file: 1 }, ctx)).message, /requires a non-empty `query`/);
+	assert.match(resultTextError(await call(captured, "notes_list", { max_matches_per_file: 1 }, ctx)).message, /requires a non-empty `query`/);
 });
 
 test("notes_list reports omitted files when the wire budget truncates the snapshot", async () => {
@@ -146,10 +145,11 @@ test("notes_list reports omitted files when the wire budget truncates the snapsh
 	}
 	const result = await call(captured, "notes_list", {}, ctx);
 	assertWithinBudget(result, "oversized listing");
-	const listed = resultData<NotesListData>(result);
-	assert.ok(listed.files.length > 0 && listed.files.length < total, "the snapshot is cut short instead of overflowing either surface");
-	assert.equal(listed.more, total - listed.files.length, "omitted rows are named, not silently dropped");
-	assert.equal(listed.files[0]?.address, `bulk/note-${String(total - 1).padStart(4, "0")}.md`, "the snapshot retains the newest rows first");
+	const listed = resultText(result);
+	const rows = listed.match(/^- bulk\/note-\d{4}\.md/gm) ?? [];
+	assert.ok(rows.length > 0 && rows.length < total, "the snapshot is cut short instead of overflowing the wire budget");
+	assert.ok(listed.includes(`${total - rows.length} more matching notes omitted`), "omitted rows are named, not silently dropped");
+	assert.equal(rows[0], `- bulk/note-${String(total - 1).padStart(4, "0")}.md`, "the snapshot retains the newest rows first");
 });
 
 test("notes_list is most-recently-updated first across merged scopes", async () => {
@@ -166,13 +166,12 @@ test("notes_list is most-recently-updated first across merged scopes", async () 
 	put("session", "a.md", base + 10);
 	put("project", "c.md", base + 5);
 	put("human", "e.md", base + 20);
-	const files = async (params: Record<string, unknown>) =>
-		resultData<NotesListData>(await call(captured, "notes_list", params, ctx)).files;
-	assert.deepEqual((await files({})).map((file) => file.address), ["@human/e.md", "a.md", "b.md", "@project/c.md"], "updated_at descending with address ascending as the tiebreak");
+	const listing = async (params: Record<string, unknown>) => resultText(await call(captured, "notes_list", params, ctx));
+	assert.match(await listing({}), /- @human\/e\.md[^\n]*\n- a\.md[^\n]*\n- b\.md[^\n]*\n- @project\/c\.md/, "updated_at descending with address ascending as the tiebreak");
 	// A same-path pair in two scopes keeps both rows; equal timestamps tie-break by scope name.
 	put("human", "a.md", base + 10);
-	assert.deepEqual((await files({})).filter((file) => file.address.endsWith("a.md")).map((file) => file.address), ["@human/a.md", "a.md"], "equal timestamps tie-break by full address");
-	assert.deepEqual((await files({ glob: "*.md" })).map((file) => file.address), ["@human/e.md", "@human/a.md", "a.md", "b.md", "@project/c.md"], "a slashless glob matches filenames across notebooks");
+	assert.match(await listing({}), /- @human\/a\.md[^\n]*\n- a\.md/, "equal timestamps tie-break by full address");
+	assert.match(await listing({ glob: "*.md" }), /- @human\/e\.md[^\n]*\n- @human\/a\.md[^\n]*\n- a\.md[^\n]*\n- b\.md[^\n]*\n- @project\/c\.md/, "a slashless glob matches filenames across notebooks");
 });
 
 test("notes are real files that persist across sessions and round-trip Unicode", async () => {
@@ -190,22 +189,14 @@ test("notes are real files that persist across sessions and round-trip Unicode",
 	const read = resultRead(rawRead);
 	assert.equal(read.address, "@human/checkpoint/进度.md");
 	assert.equal(read.content, "Café", "a negative offset reads the body tail in one call");
-	const searched = resultData<NotesListData>(
-		await call(restoredCaptured, "notes_list", { glob: "@human/**", query: "Café" }, restoredCtx),
-	);
-	assert.equal(searched.files[0]?.matches?.[0]?.line, 2);
-	const listedFiles = resultData<NotesListData>(
-		await call(restoredCaptured, "notes_list", { glob: "@human/checkpoint/**" }, restoredCtx),
-	);
-	assert.equal(listedFiles.files.length, 1, "glob ** crosses into the checkpoint directory");
-	assert.equal(listedFiles.files[0]?.address, "@human/checkpoint/进度.md");
+	const searched = resultText(await call(restoredCaptured, "notes_list", { glob: "@human/**", query: "Café" }, restoredCtx));
+	assert.match(searched, /line 2 at offset_chars \d+: needle Café/);
+	const listedFiles = resultText(await call(restoredCaptured, "notes_list", { glob: "@human/checkpoint/**" }, restoredCtx));
+	assert.match(listedFiles, /^1 note\n- @human\/checkpoint\/进度\.md/, "glob ** crosses into the checkpoint directory");
 	// A single-segment * never crosses `/`, so a nested-only store matches nothing at the root.
-	const rootOnly = resultData<NotesListData>(
-		await call(restoredCaptured, "notes_list", { glob: "@human/*" }, restoredCtx)
-	);
-	assert.equal(rootOnly.files.length, 0, "glob * stays within one segment");
-	assert.equal(searched.files[0]?.updated_at, listedFiles.files[0]?.updated_at);
-	assert.equal(resultError(await call(captured, "notes_write", { address: "../escape", content: "x" }, ctx)).code, "invalid_address");
+	const rootOnly = resultText(await call(restoredCaptured, "notes_list", { glob: "@human/*" }, restoredCtx));
+	assert.equal(rootOnly, "0 notes", "glob * stays within one segment");
+	assert.equal(resultTextError(await call(captured, "notes_write", { address: "../escape", content: "x" }, ctx)).code, "invalid_address");
 });
 
 test("crumple lifecycle: metadata-only edits close and smooth a note without touching updatedAt", async () => {
@@ -218,8 +209,7 @@ test("crumple lifecycle: metadata-only edits close and smooth a note without tou
 
 	// metadata-only: content unchanged, and the recorded time is the original one
 	const markOnlyRaw = await call(captured, "notes_update", { address: "journal.md", crumpled: true }, ctx);
-	const markOnly = resultData<NotesUpdateData>(markOnlyRaw);
-	assert.equal(markOnly.change_kind, "metadata");
+	assert.match(resultText(markOnlyRaw), /^updated journal\.md\b/);
 	assert.match((markOnlyRaw.details as { diff?: string } | undefined)?.diff ?? "", /^\+\s*\d+\s+crumpledAt: \d{4}-\d{2}-\d{2}T/m);
 	assert.deepEqual(await listNotes(ctx), [], "a crumpled note leaves the live list");
 	const basket = (await listNotes(ctx, { crumpled: true }))[0]!;
@@ -240,7 +230,7 @@ test("crumple lifecycle: metadata-only edits close and smooth a note without tou
 	assert.equal((await listNotes(ctx))[0]?.meta.crumpledAt, undefined, "writing always produces an uncrumpled note");
 
 	// metadata-only on a missing path is the typed not-found arm
-	const missing = resultError(await call(captured, "notes_update", { address: "missing.md", crumpled: true }, ctx));
+	const missing = resultTextError(await call(captured, "notes_update", { address: "missing.md", crumpled: true }, ctx));
 	assert.equal(missing.code, "not_found");
 });
 
@@ -341,6 +331,28 @@ test("an over-budget note is delivered as a bounded prefix and resumed by next_o
 	assert.equal(missing.code, "not_found");
 });
 
+test("plain-text search spends only rendered bytes while notes_read also bounds JSON", async () => {
+	const session = manager();
+	const captured = makeExtension(session);
+	const ctx = context(session);
+	const body = `needle${"\\".repeat(24_000)}`;
+	assert.ok(Buffer.byteLength(JSON.stringify({ text: body }), "utf8") > TOOL_OUTPUT_MAX_BYTES);
+	resultText(await call(captured, "notes_write", { address: "escaped.md", content: body }, ctx));
+
+	const listResult = await call(captured, "notes_list", { query: "needle", glob: "escaped.md" }, ctx);
+	const listing = resultText(listResult);
+	assertWithinBudget(listResult, "escaped search preview");
+	assert.ok(listing.includes(body), "all escaped characters fit as rendered text");
+	assert.doesNotMatch(listing, /\[truncated\]/);
+
+	const readResult = await call(captured, "notes_read", { address: "escaped.md", max_chars: 24_006 }, ctx);
+	const read = resultRead(readResult);
+	assertWithinBudget(readResult, "structured escaped note read");
+	assert.ok(read.text.length < body.length, "JSON escaping forces notes_read to shorten the window");
+	assert.equal(read.next_offset_chars, read.text.length);
+	assert.ok(body.startsWith(read.text));
+});
+
 test("an over-budget note search match is a marked prefix with an honest line address", async () => {
 	const session = manager();
 	const captured = makeExtension(session);
@@ -350,19 +362,14 @@ test("an over-budget note search match is a marked prefix with an honest line ad
 	await call(captured, "notes_write", { address: "a.md", content: "needle small" }, ctx);
 	await call(captured, "notes_write", { address: "search.md", content: hugeLine }, ctx);
 	const rawFound = await call(captured, "notes_list", { query: "needle", limit: 10 }, ctx);
-	const found = resultData<NotesListData>(rawFound);
-	assert.ok(Buffer.byteLength(JSON.stringify(found), "utf8") <= TOOL_OUTPUT_MAX_BYTES, "the structured match result stays within budget");
-	assert.match(textOf(rawFound), /\[truncated\]/, "the model-facing match line carries the same marker");
-	assert.equal(found.more, 1, "the oversized result names the omitted matching file");
-	assert.deepEqual(found.files.map((file) => file.address), ["search.md"], "the snapshot keeps the most recently updated match");
-	const matches = found.files[0]!.matches!;
-	assert.equal(matches.length, 1);
-	const match = matches[0]!;
-	assert.ok(match.text.endsWith(" [truncated]"), "a shortened match line ends with the ellipsis marker");
-	assert.ok(hugeLine.startsWith(match.text.slice(0, -" [truncated]".length)), "the match text is a plain prefix of the line plus its marker");
-	assert.equal(match.line, 1, "the informational line number survives");
-	assert.equal(match.offset_chars, 500, "the offset addresses the body directly, so the query's real position survives");
-	const atMatch = resultRead(await call(captured, "notes_read", { address: "search.md", offset_chars: match.offset_chars }, ctx));
+	const found = resultText(rawFound);
+	assertWithinBudget(rawFound, "oversized search result");
+	assert.match(found, /^1 note\n- search\.md/);
+	assert.match(found, /1 more matching notes omitted/);
+	const match = /line 1 at offset_chars 500: ([^\n]*) \[truncated\]/.exec(found);
+	assert.ok(match, "the shortened line retains its line and body offset");
+	assert.ok(hugeLine.startsWith(match[1]!), "the match preview is a prefix of the original line");
+	const atMatch = resultRead(await call(captured, "notes_read", { address: "search.md", offset_chars: 500 }, ctx));
 	assert.ok(atMatch.content.startsWith("needle"), "the search offset starts a read at the matched substring");
 	// The body is reconstructible by following notes_read's cursor from the start of the file.
 	const parts: string[] = [];
@@ -388,18 +395,16 @@ for (const [label, padding, cap] of [
 		const captured = makeExtension(session);
 		const ctx = context(session);
 		const lines = Array.from({ length: padding > TOOL_OUTPUT_MAX_BYTES ? 3 : 8 }, (_, index) => `needle ${index}${"y".repeat(padding)}`);
-		resultData(await call(captured, "notes_write", { address: "matches.md", content: lines.join("\n") }, ctx));
+		resultText(await call(captured, "notes_write", { address: "matches.md", content: lines.join("\n") }, ctx));
 		const raw = await call(captured, "notes_list", { query: "needle", max_matches_per_file: cap }, ctx);
 		assertWithinBudget(raw, label);
-		const found = resultData<NotesListData>(raw);
-		assert.equal(found.more, 0, "line omissions are separate from omitted pages");
-		const [file] = found.files;
-		assert.ok(file?.matches);
-		assert.ok(file.matches.length > 0 && file.matches.length < lines.length);
-		if (cap !== undefined) assert.ok(file.matches.length <= cap);
-		if (padding > 0) assert.ok(file.matches.length < (cap ?? lines.length), "the output budget also drops lines");
-		assert.equal(file.more_matches, lines.length - file.matches.length);
-		assert.ok(textOf(raw).includes(`${file.more_matches} more lines`));
+		const found = resultText(raw);
+		assert.doesNotMatch(found, /more matching notes omitted/, "line omissions are separate from omitted pages");
+		const visible = (found.match(/^  line \d+ at offset_chars /gm) ?? []).length;
+		assert.ok(visible > 0 && visible < lines.length);
+		if (cap !== undefined) assert.ok(visible <= cap);
+		if (padding > 0) assert.ok(visible < (cap ?? lines.length), "the output budget also drops lines");
+		assert.ok(found.includes(`${lines.length - visible} more lines`));
 	});
 }
 
@@ -408,14 +413,13 @@ test("notes_list treats queries literally and preserves original Unicode offsets
 	const captured = makeExtension(session);
 	const ctx = context(session);
 	await call(captured, "notes_write", { address: "case-match.md", content: "😀İ NeEdLe.* tail" }, ctx);
-	const found = resultData<NotesListData>(await call(captured, "notes_list", { query: ["missing", "needle.*"], glob: "case-match.md" }, ctx));
-	assert.equal(found.files.length, 1);
-	const hit = found.files[0]!;
-	assert.equal(hit.matches?.length, 1);
-	const read = resultRead(await call(captured, "notes_read", { address: hit.address, offset_chars: hit.matches![0]!.offset_chars }, ctx));
+	const found = resultText(await call(captured, "notes_list", { query: ["missing", "needle.*"], glob: "case-match.md" }, ctx));
+	assert.match(found, /^1 note\n- case-match\.md/);
+	assert.match(found, /line 1 at offset_chars 3: 😀İ NeEdLe\.\* tail/);
+	const read = resultRead(await call(captured, "notes_read", { address: "case-match.md", offset_chars: 3 }, ctx));
 	assert.equal(read.content, "NeEdLe.* tail");
-	const absent = resultData<NotesListData>(await call(captured, "notes_list", { query: "needle.+", glob: "case-match.md" }, ctx));
-	assert.deepEqual(absent.files, []);
+	const absent = resultText(await call(captured, "notes_list", { query: "needle.+", glob: "case-match.md" }, ctx));
+	assert.equal(absent, "0 notes");
 });
 
 test("notes_list scopes queries by glob", async () => {
@@ -424,10 +428,10 @@ test("notes_list scopes queries by glob", async () => {
 	const ctx = context(session);
 	await call(captured, "notes_write", { address: "deep/nested/a.md", content: "needle here" }, ctx);
 	await call(captured, "notes_write", { address: "top.md", content: "needle there" }, ctx);
-	const scoped = resultData<NotesListData>(await call(captured, "notes_list", { query: "needle", glob: "deep/**" }, ctx));
-	assert.deepEqual(scoped.files.map((file) => file.address), ["deep/nested/a.md"], "a glob scopes the search to the subtree");
-	const none = resultData<NotesListData>(await call(captured, "notes_list", { query: "needle", glob: "absent/**" }, ctx));
-	assert.deepEqual(none.files, [], "a non-matching glob is an empty page, not a refusal");
+	const scoped = resultText(await call(captured, "notes_list", { query: "needle", glob: "deep/**" }, ctx));
+	assert.match(scoped, /^1 note\n- deep\/nested\/a\.md/, "a glob scopes the search to the subtree");
+	const none = resultText(await call(captured, "notes_list", { query: "needle", glob: "absent/**" }, ctx));
+	assert.equal(none, "0 notes", "a non-matching glob is an empty page, not a refusal");
 });
 
 test("a large mutation keeps a receipt and budget warning while details.diff carries the UI diff", async () => {
@@ -439,11 +443,9 @@ test("a large mutation keeps a receipt and budget warning while details.diff car
 
 	const raw = await call(captured, "notes_update", { address: "bulk-edit.md", edits: [{ oldText: "a".repeat(300), newText: "b".repeat(300) }], replace_all: true }, ctx);
 	assertWithinBudget(raw, "bulk edit receipt");
-	const update = resultData<NotesUpdateData>(raw);
-	assert.equal(update.change_kind, "body");
-	assert.match(textOf(raw), /^updated bulk-edit\.md\b/);
-	assert.ok(update.warnings.length > 0);
-	for (const warning of update.warnings) assert.ok(textOf(raw).includes(warning), "budget warnings remain visible");
+	const update = resultText(raw);
+	assert.match(update, /^updated bulk-edit\.md\b/);
+	assert.match(update, /budget/i, "budget warnings remain visible");
 	assert.match((raw.details as { diff?: string } | undefined)?.diff ?? "", new RegExp(`\\+.*?${"b".repeat(300)}`), "details.diff carries the UI diff");
 
 	const body = resultRead(await call(captured, "notes_read", { address: "bulk-edit.md", max_chars: 300 }, ctx)).content;
@@ -538,7 +540,7 @@ test("an unexpected notes defect propagates with its own identity while real fil
 	// A genuine filesystem refusal is still an expected outcome, and still says nothing about paths.
 	rmSync(scopeDir("session", ctx), { recursive: true, force: true });
 	writeFileSync(scopeDir("session", ctx), "not a directory");
-	const refusal = resultError(await call(captured, "notes_write", { address: "blocked.md", content: "x" }, ctx));
+	const refusal = resultTextError(await call(captured, "notes_write", { address: "blocked.md", content: "x" }, ctx));
 	assert.equal(refusal.code, "io_error");
 	assert.equal(refusal.message, "notes operation failed");
 });
@@ -552,14 +554,14 @@ test("a body that repeats one anchor thousands of times refuses with bounded, co
 
 	const raw = await call(captured, "notes_update", { address: "many.md", edits: [{ oldText: "beta", newText: "B" }] }, ctx);
 	assertWithinBudget(raw, "refusal with thousands of match lines");
-	const refusal = resultError(raw);
+	const refusal = resultTextError(raw);
 	assert.equal(refusal.code, "ambiguous_edit");
 	assert.match(refusal.message, /edits\[0\]/, "the message names the failing edit index");
 	assert.match(refusal.message, /5000 times/, "the message names the exact total");
 	assert.ok(refusal.message.length < repeats, "the message summarizes rather than enumerating every line");
 	assert.equal(resultRead(await call(captured, "notes_read", { address: "many.md", max_chars: 15 }, ctx)).content, "beta\n".repeat(3), "the refused edit changed nothing");
 
-	const replaced = resultData<NotesUpdateData>(await call(captured, "notes_update", { address: "many.md", edits: [{ oldText: "beta", newText: "B" }], replace_all: true }, ctx));
+	const replaced = resultText(await call(captured, "notes_update", { address: "many.md", edits: [{ oldText: "beta", newText: "B" }], replace_all: true }, ctx));
 	assertWithinBudget(await call(captured, "notes_read", { address: "many.md" }, ctx), "read after replace_all");
-	assert.equal(replaced.change_kind, "body");
+	assert.match(replaced, /^updated many\.md\b/);
 });

@@ -35,9 +35,12 @@ function register<P extends TSchema, D, R extends readonly unknown[]>(ctx: Conte
 		name: operation.name,
 		description: operation.description,
 		parameters: hostSchema(operation.parameters) as ObjectJsonSchema & Record<string, unknown>,
-		output: {
+		output: operation.outputSchema !== undefined ? {
 			schema: hostSchema(operation.outputSchema),
 			render: (_args, value) => [{ type: "text", text: operation.render(success(value as D)) }],
+		} : {
+			schema: { type: "string" },
+			render: (_args, value) => [{ type: "text", text: value as string }],
 		},
 		async execute(args, exec) {
 			const agent = requireAgent(exec);
@@ -50,7 +53,7 @@ function register<P extends TSchema, D, R extends readonly unknown[]>(ctx: Conte
 			exec.signal.throwIfAborted();
 			const result = await operation.execute(args as Static<P>, ...rest);
 			if (!result.ok) throw new HarnessError(operation.render(result), result.error.code);
-			return result.data;
+			return operation.outputSchema !== undefined ? result.data : operation.render(result);
 		},
 	});
 }

@@ -8,8 +8,6 @@ import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { Check } from "typebox/value";
-import type { TSchema } from "typebox";
 import { runHook } from "../plugins/codex/src/hooks.js";
 import { writeBinding } from "../plugins/codex/src/identity.js";
 import { isolateHistoryRoots, writePiTranscript } from "./helpers/history-corpus.js";
@@ -126,9 +124,15 @@ function textOf(result: LooseResult): string {
 }
 
 function errorCode(result: LooseResult): string | undefined {
-	return result.isError === true && typeof result.structuredContent === "object" && result.structuredContent !== null
-		? (result.structuredContent as { code?: string }).code
-		: undefined;
+	if (result.isError !== true) return undefined;
+	if (result.structuredContent !== undefined) return (result.structuredContent as { code?: string }).code;
+	return /^error: ([^:]+): /.exec(textOf(result))?.[1];
+}
+
+function plainText(result: LooseResult): string {
+	assert.notEqual(result.isError, true, textOf(result));
+	assert.equal(result.structuredContent, undefined);
+	return textOf(result);
 }
 
 /* ---------------------------------------------------------------- manifests */
@@ -185,12 +189,15 @@ test("a copied plugin without src or node_modules still initializes and lists al
 	]);
 	for (const tool of listed.tools) {
 		const schema = tool.outputSchema as Record<string, unknown> | undefined;
-		assert.equal(schema?.type, "object", `${tool.name} outputSchema is an object`);
-		assert.ok(Array.isArray(schema?.anyOf), `${tool.name} outputSchema keeps the shared result union`);
+		if (tool.name === "notes_read") {
+			assert.equal(schema?.type, "object");
+			assert.ok(Array.isArray(schema?.anyOf));
+		} else assert.equal(schema, undefined, `${tool.name} has no output schema`);
 	}
 	const denied = await call(client, { name: "notes_list", arguments: {}, _meta: metaFor(ROOT, ROOT) });
 	assert.equal(denied.isError, true);
 	assert.equal(errorCode(denied), "unknown_thread");
+	assert.equal(denied.structuredContent, undefined);
 	const refusal = await runHookCli(join(copy, "dist/codex/notesoup.js"), "PreCompact", { session_id: ROOT, agent_id: CHILD, transcript_path: null, cwd: "/workspace/native", model: "gpt-5.4", trigger: "manual" }, { ...process.env, PLUGIN_DATA: data });
 	assert.match(refusal, /"continue":false/);
 	assert.match(refusal, /child post-compact boot/);
@@ -207,17 +214,15 @@ test("bundled Codex MCP reads another harness and wildcard results retain their 
 	const client = await connect(t, f.data, CLI, f.home);
 	const read = await call(client, { name: "history_read", arguments: { session: "pi:foreign", seq: 1 }, _meta: metaFor(ROOT, ROOT) });
 	assert.equal(read.isError, undefined, textOf(read));
-	assert.equal((read.structuredContent as { session: string }).session, "pi:foreign-pi");
-	assert.match(textOf(read), /^session pi:foreign-pi \| seq 1 \| user/);
+	assert.match(plainText(read), /^session pi:foreign-pi \| seq 1 \| user/);
 	const list = await call(client, { name: "history_list", arguments: { session: "*", query: "needle" }, _meta: metaFor(ROOT, ROOT) });
 	assert.equal(list.isError, undefined, textOf(list));
-	const page = list.structuredContent as { items: { session: string }[]; has_older: boolean; has_newer: boolean };
-	assert.deepEqual(new Set(page.items.map((item) => item.session)), new Set([`codex:${ROOT}`, "pi:foreign-pi"]));
-	assert.equal(page.has_older, false);
-	assert.equal(page.has_newer, false);
+	assert.match(plainText(list), new RegExp(`session codex:${ROOT} \\| seq`));
+	assert.match(plainText(list), /session pi:foreign-pi \| seq/);
+	assert.doesNotMatch(plainText(list), /→ more (older|newer)/);
 	const limited = await call(client, { name: "history_list", arguments: { session: "*", query: "needle", limit: 1 }, _meta: metaFor(ROOT, ROOT) });
-	assert.equal((limited.structuredContent as { has_older: boolean }).has_older, true);
-	assert.equal((limited.structuredContent as { items: unknown[] }).items.length, 1, "the limit bounds the page to one item");
+	assert.match(plainText(limited), /→ more older results/);
+	assert.equal((plainText(limited).match(/^session .* \| seq \d+ \|/gm) ?? []).length, 1, "the limit bounds the page to one item");
 	const invalid = await call(client, { name: "history_read", arguments: { session: "*", seq: 1 }, _meta: metaFor(ROOT, ROOT) });
 	assert.equal(errorCode(invalid), "invalid_session");
 });
@@ -257,7 +262,7 @@ test("Codex resolves relative cwd against the verified binding, not the MCP proc
 	const meta = metaFor(ROOT, ROOT);
 	const written = await call(client, { name: "notes_write", arguments: { address: "@project/selected", content: "from Codex", cwd: "../other" }, _meta: meta });
 	assert.equal(written.isError, undefined, textOf(written));
-	assert.equal((written.structuredContent as { project_key: string }).project_key, "other");
+	assert.match(plainText(written), /project other/);
 	assert.match(readFileSync(join(f.home, "project", "other", "selected.md"), "utf8"), /from Codex/);
 	const read = await call(client, { name: "notes_read", arguments: { address: "@project/selected", cwd: "../other" }, _meta: meta });
 	assert.equal(read.isError, undefined, textOf(read));
@@ -279,7 +284,15 @@ test("refusals precede reads and writes: unknown thread, stale root, bad model, 
 	assert.equal(errorCode(noModel), "missing_model");
 	const badParams = await call(client, { name: "notes_read", arguments: { address: 5 }, _meta: metaFor(ROOT, ROOT) });
 	assert.equal(errorCode(badParams), "invalid_params");
-	assert.match(textOf(badParams), /address/);
+	assert.equal((badParams.structuredContent as { code: string }).code, "invalid_params");
+	assert.match(textOf(badParams), /^error: invalid_params: .*address/);
+	const badWrite = await call(client, { name: "notes_write", arguments: { address: 5, content: "x" }, _meta: metaFor(ROOT, ROOT) });
+	assert.equal(errorCode(badWrite), "invalid_params");
+	assert.equal(badWrite.structuredContent, undefined);
+	assert.match(textOf(badWrite), /^error: invalid_params: .*address/);
+	const unknownTool = await call(client, { name: "no_such_tool", arguments: {}, _meta: metaFor(ROOT, ROOT) });
+	assert.equal(errorCode(unknownTool), "unknown_tool");
+	assert.equal(unknownTool.structuredContent, undefined);
 });
 
 test("native child hook and MCP launcher share the data directory and numbered window identity", async (t) => {
@@ -307,8 +320,7 @@ test("notes refuse stale native windows before any read or write side effect", a
 	const first = await call(client, { name: "notes_write", arguments: { address: "before.md", content: "kept" }, _meta: meta });
 	assert.equal(first.isError, undefined);
 	assert.ok(existsSync(join(f.home, "pi", "session", ROOT, "before.md")));
-	const writeSchema = (await client.listTools()).tools.find((tool) => tool.name === "notes_write")!.outputSchema as unknown as TSchema;
-	assert.equal(Check(writeSchema, first.structuredContent), true, "a success matches the declared output schema");
+	assert.match(plainText(first), /before\.md/);
 
 	// The native checkpoint advances the window while the hook binding and MCP
 	// metadata still name W0. Every operation must read the transcript fact.
@@ -316,13 +328,14 @@ test("notes refuse stale native windows before any read or write side effect", a
 	const staleWrite = await call(client, { name: "notes_write", arguments: { address: "after.md", content: "must not land" }, _meta: meta });
 	assert.equal(staleWrite.isError, true);
 	assert.equal(errorCode(staleWrite), "stale_native_state");
-	assert.equal(Check(writeSchema, staleWrite.structuredContent), true, "a refusal matches the same declared output schema");
-	assert.equal(Check(writeSchema, { unexpected: true }), false, "an unrelated object is not a shared result");
+	assert.equal(staleWrite.structuredContent, undefined);
+	assert.match(textOf(staleWrite), /^error: stale_native_state: /);
 	assert.equal(existsSync(join(f.home, "pi", "session", ROOT, "after.md")), false);
 
 	const staleRead = await call(client, { name: "notes_read", arguments: { address: "before.md" }, _meta: meta });
 	assert.equal(staleRead.isError, true);
 	assert.equal(errorCode(staleRead), "stale_native_state");
+	assert.equal((staleRead.structuredContent as { code: string }).code, "stale_native_state");
 	assert.doesNotMatch(textOf(staleRead), /kept/);
 });
 

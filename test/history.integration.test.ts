@@ -6,7 +6,7 @@ import { TOOL_OUTPUT_MAX_BYTES } from "../src/tools/output.js";
 import { earliestMatchOffsetChars } from "../src/text-match.js";
 import { historyList, historyRead } from "../src/tools/history.js";
 import { historyDocument, projectHistory, type DecodedHistoryItem } from "../src/history/history.js";
-import { CorpusCollector, HistoryPageSchema, selectPage, type HistoryPage } from "../src/history/query.js";
+import { CorpusCollector, selectPage, type HistoryPage } from "../src/history/query.js";
 import {
 	appendText,
 	assertWithinBudget,
@@ -14,11 +14,11 @@ import {
 	context,
 	makeExtension,
 	manager,
-	resultData,
-	resultError,
-	resultRead,
+	resultText,
+	resultTextError,
 } from "./helpers/extension.js";
 import { installExtensionTestHooks } from "./helpers/extension-test-environment.js";
+import { historyFromSession } from "../plugins/pi/history.js";
 import { isolateHistoryRoots, writePiTranscript } from "./helpers/history-corpus.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -42,12 +42,16 @@ function toolResult(session: SessionManager, id: string, name: string, text: str
 	return append(session, { role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text }], isError: false, timestamp: Date.now(), ...extra });
 }
 
-function page(result: Awaited<ReturnType<typeof call>>): Page {
-	return resultData<Page>(result);
+async function listData(session: SessionManager, params: Parameters<typeof historyList.execute>[0] = {}): Promise<Page> {
+	const result = await historyList.execute(params, historyFromSession({ sessionManager: session }));
+	assert.ok(result.ok);
+	return result.data;
 }
 
-function seqs(result: Awaited<ReturnType<typeof call>>): number[] {
-	return page(result).items.map((item) => item.seq as number);
+async function readData(session: SessionManager, params: Parameters<typeof historyRead.execute>[0]) {
+	const result = await historyRead.execute(params, historyFromSession({ sessionManager: session }));
+	assert.ok(result.ok);
+	return result.data;
 }
 
 /** What the model reads for one result, so a test can check the text surface directly. */
@@ -63,13 +67,13 @@ test("Pi registered tools resolve another persisted session and propagate its id
 	const session = manager(), captured = makeExtension(session), ctx = context(session);
 	appendText(session, "user", "live needle");
 	const read = await call(captured, "history_read", { session: "pi:foreign", seq: 1 }, ctx);
-	assert.equal(resultData<{ session: string }>(read).session, "pi:foreign-pi");
+	assert.match(resultText(read), /session pi:foreign-pi \| seq 1/);
 	assert.match(rendered(read), /foreign needle/);
-	const across = page(await call(captured, "history_list", { session: "pi:*", query: "needle" }, ctx));
-	assert.equal(across.items.length, 2);
-	assert.ok(across.items.every((item) => typeof item.session === "string"));
-	const current = resultData<{ session: string }>(await call(captured, "history_read", { session: `pi:${session.getSessionId()}`, seq: 1 }, ctx));
-	assert.equal(current.session, `pi:${session.getSessionId()}`);
+	const across = resultText(await call(captured, "history_list", { session: "pi:*", query: "needle" }, ctx));
+	assert.match(across, /session pi:foreign-pi \| seq 1/);
+	assert.ok(across.includes(`session pi:${session.getSessionId()} | seq 1`));
+	const current = resultText(await call(captured, "history_read", { session: `pi:${session.getSessionId()}`, seq: 1 }, ctx));
+	assert.ok(current.includes(`session pi:${session.getSessionId()} | seq 1`));
 });
 
 test("Pi registers the shared history schemas", () => {
@@ -80,31 +84,16 @@ test("Pi registers the shared history schemas", () => {
 	assert.deepEqual(captured.tools.get("history_read")!.parameters, historyRead.parameters);
 });
 
-test("every history operation declares a result schema its own payload satisfies", async () => {
-	const session = manager();
-	const captured = makeExtension(session);
-	const ctx = context(session);
+test("history tools expose bounded plain text and plain-text refusals", async () => {
+	const session = manager(), captured = makeExtension(session), ctx = context(session);
 	appendText(session, "user", "hello");
-	toolCall(session, "call-1", "bash", { command: "pwd" });
-	toolResult(session, "call-1", "bash", "/tmp");
-
-	for (const toolName of ["history_list", "history_read"]) {
-		const operation = { history_list: historyList, history_read: historyRead }[toolName]!;
-		const result = await call(captured, toolName, toolName === "history_read" ? { seq: 1 } : { query: "hello" }, ctx);
-		const structured = result.structuredContent;
-		assert.ok(structured !== undefined, `${toolName} carries a structured outcome`);
-		assert.equal(Check(operation.outputSchema, structured), true, `${toolName} payload satisfies its own outputSchema`);
-		if (toolName === "history_list") {
-			assert.deepEqual(page(result).items, [{ seq: 1, role: "user", created_at: page(result).items[0]!.created_at, content: "hello", truncated: false, offset_chars: 0 }]);
-		} else {
-			assert.deepEqual(Object.keys(resultData(result)).sort(), ["seq", "role", "created_at", "text", "total_chars", "next_offset_chars"].sort());
-		}
-		assertWithinBudget(result, `${toolName} page`);
+	for (const name of ["history_list", "history_read"] as const) {
+		assert.equal(captured.tools.get(name)!.outputSchema, undefined);
+		const result = await call(captured, name, name === "history_read" ? { seq: 1 } : { query: "hello" }, ctx);
+		assert.match(resultText(result), /hello/);
+		assertWithinBudget(result, name);
 	}
-	const conversation = await call(captured, "history_list", {}, ctx);
-	assert.equal(Check(historyList.outputSchema, conversation.structuredContent), true);
-	const refusal = await call(captured, "history_read", { seq: 999 }, ctx);
-	assert.equal(Check(historyRead.outputSchema, refusal.structuredContent), true, "a refusal satisfies the same result schema");
+	assert.equal(resultTextError(await call(captured, "history_read", { seq: 999 }, ctx)).code, "unknown_seq");
 });
 
 test("pairing uses append seq rather than the presentation order of unnumbered segments", async () => {
@@ -128,20 +117,20 @@ test("seq is stable across branch changes, abandoned entries stay unreadable, an
 	const ctx = context(session);
 	const firstId = appendText(session, "user", "first");
 	const abandonedId = appendText(session, "assistant", "abandoned reply");
-	const before = page(await call(captured, "history_list", { roles: ["user", "assistant"] }, ctx));
+	const before = (await listData(session, { roles: ["user", "assistant"] }));
 	assert.deepEqual(before.items.map((item) => [item.seq, item.content]), [[1, "first"], [2, "abandoned reply"]]);
 
 	session.branch(firstId);
 	const branchId = appendText(session, "user", "new branch");
-	const after = page(await call(captured, "history_list", { roles: ["user", "assistant"] }, ctx));
+	const after = (await listData(session, { roles: ["user", "assistant"] }));
 	assert.deepEqual(after.items.map((item) => [item.seq, item.content]), [[1, "first"], [3, "new branch"]]);
 	assert.equal(branchId !== abandonedId, true);
 
-	const offBranch = resultError(await call(captured, "history_read", { seq: 2 }, ctx));
+	const offBranch = resultTextError(await call(captured, "history_read", { seq: 2 }, ctx));
 	assert.equal(offBranch.code, "not_on_branch");
 	assert.equal(JSON.stringify(offBranch).includes("abandoned"), false, "the refusal does not leak the abandoned entry's text");
 
-	const unknown = resultError(await call(captured, "history_read", { seq: 4 }, ctx));
+	const unknown = resultTextError(await call(captured, "history_read", { seq: 4 }, ctx));
 	assert.equal(unknown.code, "unknown_seq");
 	assert.match(unknown.message, /\b4\b.*\b3\b/);
 });
@@ -153,22 +142,15 @@ test("a result address consumed by a pairing resolves directly to its call event
 	toolCall(session, "paired", "edit", { path: "a.md" });
 	toolResult(session, "paired", "edit", "edited");
 	// The assistant message takes seq 1 and its tool call seq 2; the result at seq 3 is absorbed.
-	assert.deepEqual(seqs(await call(captured, "history_list", { roles: ["tool"] }, ctx)), [2], "the pairing is one event at the call's address");
+	assert.deepEqual((await listData(session, { roles: ["tool"] })).items.map(item => item.seq), [2], "the pairing is one event at the call's address");
 
-	const consumed = resultRead<{ seq: number }>(await call(captured, "history_read", { seq: 3 }, ctx));
+	const consumed = (await readData(session, { seq: 3 }));
 	assert.equal(consumed.seq, 2);
-	assert.equal(consumed.content, 'edit {"path":"a.md"}\n--- output ---\nedited');
+	assert.equal(consumed.text, 'edit {"path":"a.md"}\n--- output ---\nedited');
 
-	const callSeq = resultRead<{ seq: number }>(await call(captured, "history_read", { seq: 2 }, ctx));
+	const callSeq = (await readData(session, { seq: 2 }));
 	assert.equal(callSeq.seq, 2);
-	assert.equal(callSeq.content, 'edit {"path":"a.md"}\n--- output ---\nedited');
-});
-
-test("history page schema exposes plain boolean paging flags", () => {
-	for (const field of [HistoryPageSchema.properties.has_older, HistoryPageSchema.properties.has_newer]) {
-		assert.equal(field.type, "boolean");
-		assert.equal("description" in field, false);
-	}
+	assert.equal(callSeq.text, 'edit {"path":"a.md"}\n--- output ---\nedited');
 });
 
 test("history_list pages forward with after and otherwise back from before", async () => {
@@ -176,14 +158,14 @@ test("history_list pages forward with after and otherwise back from before", asy
 	const captured = makeExtension(session);
 	const ctx = context(session);
 	for (let index = 1; index <= 7; index++) appendText(session, "user", `message-${index}`);
-	const list = (params: Record<string, unknown>) => call(captured, "history_list", params, ctx);
-	assert.deepEqual(seqs(await list({ limit: 2 })), [6, 7]);
-	assert.deepEqual(seqs(await list({ after: 0, limit: 2 })), [1, 2]);
-	assert.deepEqual(seqs(await list({ after: "2", limit: 2 })), [3, 4]);
+	const list = async (params: Parameters<typeof historyList.execute>[0]) => (await listData(session, params)).items.map(item => item.seq);
+	assert.deepEqual(await list({ limit: 2 }), [6, 7]);
+	assert.deepEqual(await list({ after: 0, limit: 2 }), [1, 2]);
+	assert.deepEqual(await list({ after: "2", limit: 2 }), [3, 4]);
 	const older = await list({ before: 6, limit: 2 });
-	assert.deepEqual(seqs(older), [4, 5]);
-	assert.match(rendered(older), /→ older: \{"before":4\}/);
-	assert.deepEqual(seqs(await list({ after: 1, before: 5 })), [2, 3, 4]);
+	assert.deepEqual(older, [4, 5]);
+	assert.match(resultText(await call(captured, "history_list", { before: 6, limit: 2 }, ctx)), /→ older: \{"before":4\}/);
+	assert.deepEqual(await list({ after: 1, before: 5 }), [2, 3, 4]);
 });
 
 test("history_list merges context across hit bounds without moving the page anchor", async () => {
@@ -194,12 +176,11 @@ test("history_list merges context across hit bounds without moving the page anch
 		appendText(session, text.startsWith("needle") ? "user" : "assistant", text);
 	}
 	const result = await call(captured, "history_list", { after: 1, query: "needle", roles: ["user"], limit: 2, context: 1 }, ctx);
-	assert.deepEqual(page(result).items.map(item => [item.content, !!item.context]), [
+	assert.deepEqual((await listData(session, { after: 1, query: "needle", roles: ["user"], limit: 2, context: 1 })).items.map(item => [item.content, !!item.context]), [
 		["setup", true], ["needle one", false], ["shared reply", true], ["needle two", false], ["follow-up", true],
 	]);
-	assert.ok(Check(historyList.outputSchema, result.structuredContent));
 	assert.match(rendered(result), /→ newer: \{"after":4\}/);
-	assert.match(resultError(await call(captured, "history_list", { context: 1 }, ctx)).message, /requires a non-empty `query`/);
+	assert.match(resultTextError(await call(captured, "history_list", { context: 1 }, ctx)).message, /requires a non-empty `query`/);
 });
 
 test("a one-row page budget admits the newest candidate first", () => {
@@ -305,7 +286,7 @@ test("conversation paging prepares ordered folds once, including during first-ro
 	assert.equal(traversals, 1, "shortening also reuses the same prepared folds");
 });
 
-test("list shortening charges folded rows against both text and JSON budgets", async () => {
+test("list shortening charges folded rows against the rendered text budget", async () => {
 	const windowId = "w1";
 	const items: DecodedHistoryItem[] = [
 		{ seq: 1, windowId, role: "user", text: "older" },
@@ -327,8 +308,26 @@ test("list shortening charges folded rows against both text and JSON budgets", a
 	assert.deepEqual(folded.data.folded_after, { first_seq: 3, last_seq: 3, count: 1, tools: { read: 1 } });
 	assert.equal(folded.data.has_older, true);
 	assert.equal(folded.data.has_newer, false);
-	assert.ok(Buffer.byteLength(JSON.stringify(folded.data), "utf8") <= TOOL_OUTPUT_MAX_BYTES);
+	assert.ok(Buffer.byteLength(JSON.stringify(folded.data), "utf8") > TOOL_OUTPUT_MAX_BYTES, "JSON escaping does not shrink a plain-text page");
 	assert.ok(Buffer.byteLength(historyList.render(folded), "utf8") <= TOOL_OUTPUT_MAX_BYTES);
+});
+
+test("escape-heavy history fits by rendered UTF-8 bytes, not JSON bytes", async () => {
+	const text = '\n"\\😀'.repeat(4_500);
+	const projection = projectHistory([{ windowId: "w", items: [{ seq: 1, windowId: "w", role: "user", text }] }], 1, new Set([1]));
+	const list = await historyList.execute({ max_chars_per_item: 50_000 }, projection);
+	assert.ok(list.ok);
+	assert.equal(list.data.items[0]!.content, text);
+	assert.equal(list.data.items[0]!.truncated, false);
+	assert.ok(Buffer.byteLength(historyList.render(list), "utf8") <= TOOL_OUTPUT_MAX_BYTES);
+	assert.ok(Buffer.byteLength(JSON.stringify(list.data), "utf8") > TOOL_OUTPUT_MAX_BYTES);
+
+	const read = await historyRead.execute({ seq: 1, max_chars: 50_000 }, projection);
+	assert.ok(read.ok);
+	assert.equal(read.data.text, text);
+	assert.equal(read.data.next_offset_chars, null);
+	assert.ok(Buffer.byteLength(historyRead.render(read), "utf8") <= TOOL_OUTPUT_MAX_BYTES);
+	assert.ok(Buffer.byteLength(JSON.stringify(read.data), "utf8") > TOOL_OUTPUT_MAX_BYTES);
 });
 
 test("after and before accept exclusive ISO 8601 times and default to UTC", async () => {
@@ -351,6 +350,14 @@ test("after and before accept exclusive ISO 8601 times and default to UTC", asyn
 	const malformed = await historyList.execute({ after: "yesterday" }, projection);
 	assert.ok(!malformed.ok);
 	assert.match(malformed.error.message, /`after`.*"yesterday"/);
+	for (const value of ["2026-02-30", "2026-13-01"]) {
+		for (const bound of ["after", "before"] as const) {
+			const invalid = await historyList.execute({ [bound]: value }, projection);
+			assert.ok(!invalid.ok);
+			assert.equal(invalid.error.code, "invalid_bounds");
+			assert.ok(invalid.error.message.includes(value));
+		}
+	}
 });
 
 test("time bounds also keep untimed events out of the folded conversation view", async () => {
@@ -388,7 +395,7 @@ test("conversation view folds tools and injected messages, while explicit roles 
 	session.appendCustomMessageEntry("square", "injected event", false);
 	append(session, { role: "assistant", content: [], stopReason: "toolUse", timestamp: Date.now() });
 
-	const conversation = page(await call(captured, "history_list", {}, ctx));
+	const conversation = (await listData(session, {}));
 	assert.ok(conversation.folded_after);
 	assert.ok(conversation.items.every((item) => "seq" in item && !("folded" in item)));
 	assert.equal(conversation.items.some((item) => (item.role as string) === "developer"), false);
@@ -399,20 +406,20 @@ test("conversation view folds tools and injected messages, while explicit roles 
 	assert.deepEqual(folded.tools, { bash: 1, read: 1 });
 	assert.equal("custom_types" in folded, false);
 
-	const empty = page(await call(captured, "history_list", { roles: ["context"], before: 2 }, ctx));
+	const empty = (await listData(session, { roles: ["context"], before: 2 }));
 	assert.deepEqual(empty.items, []);
-	const hiddenOnly = page(await call(captured, "history_list", { after: 2, before: 6 }, ctx));
+	const hiddenOnly = (await listData(session, { after: 2, before: 6 }));
 	assert.deepEqual(hiddenOnly.items, []);
 	assert.deepEqual(hiddenOnly.folded_after, { first_seq: 3, last_seq: 4, count: 2, tools: { bash: 1, read: 1 } });
 
-	const expanded = page(await call(captured, "history_list", { roles: ["tool"] }, ctx));
+	const expanded = (await listData(session, { roles: ["tool"] }));
 	assert.deepEqual(expanded.items.map((item) => [item.seq, item.role, item.tool, item.tool_status]), [[3, "tool", "bash", "ok"], [4, "tool", "read", "ok"]]);
 	assert.equal(expanded.items[0]!.content, 'bash {"command":"pwd"}\n--- output ---\nok');
 	assert.equal(expanded.items[1]!.content, 'read {"path":"README.md"}\n--- output ---\ncontents');
 	assert.equal(expanded.items.every((item) => !("call_seq" in item || "result_seq" in item || "tool_name" in item)), true);
 
-	assert.deepEqual(seqs(await call(captured, "history_list", { query: "bash", roles: ["tool"] }, ctx)), [3]);
-	const injected = page(await call(captured, "history_list", { roles: ["context"] }, ctx));
+	assert.deepEqual((await listData(session, { query: "bash", roles: ["tool"] })).items.map(item => item.seq), [3]);
+	const injected = (await listData(session, { roles: ["context"] }));
 	assert.deepEqual(injected.items.map((item) => [item.role, item.content]), [["context", "injected event"]]);
 	assert.equal(turnId.length > 0, true);
 });
@@ -428,7 +435,7 @@ test("tool summaries and documents preserve pending, errored, and orphan runs", 
 		nestedCalls: { complete: true, calls: [{ id: "orphan/1", name: "read", arguments: { path: "orphan-nested.md" }, status: "ok" }] },
 	});
 
-	const events = page(await call(captured, "history_list", { roles: ["tool"] }, ctx));
+	const events = (await listData(session, { roles: ["tool"] }));
 	// The orphan result ran and succeeded; nothing about its missing call changes that. Only the
 	// pending call, which no result ended, is unfinished.
 	assert.deepEqual(events.items.map((item) => [item.seq, item.tool_status]), [[2, "error"], [5, "unfinished"], [6, "ok"]]);
@@ -436,23 +443,23 @@ test("tool summaries and documents preserve pending, errored, and orphan runs", 
 	assert.equal(events.items[1]!.content, 'edit {"path":"pending.md"}', "an unfinished call claims no output");
 	assert.equal(events.items[2]!.content, 'edit (arguments not recorded)\n--- output ---\norphan output\n--- nested calls (complete, 1 recorded) ---\n- orphan/1 read [ok] {"path":"orphan-nested.md"}', "an orphan result invents no arguments, and keeps the nested evidence the host recorded");
 
-	const errored = resultRead<{ tool: string; tool_status: string }>(await call(captured, "history_read", { seq: 2 }, ctx));
+	const errored = (await readData(session, { seq: 2 }));
 	assert.equal(errored.tool, "edit");
 	assert.equal(errored.tool_status, "error");
 	assert.equal(errored.text, events.items[0]!.content);
 	assert.equal("execution" in errored, false, "arguments are delivered once, in the document");
 
-	const pending = resultRead<{ tool_status: string }>(await call(captured, "history_read", { seq: 5 }, ctx));
+	const pending = (await readData(session, { seq: 5 }));
 	assert.equal(pending.tool_status, "unfinished");
 
-	const orphan = resultRead<{ nested_calls: { call_count: number; complete: boolean } }>(await call(captured, "history_read", { seq: 6 }, ctx));
+	const orphan = (await readData(session, { seq: 6 }));
 	assert.deepEqual(orphan.nested_calls, { call_count: 1, complete: true });
 	assert.equal(orphan.text, events.items[2]!.content, "an orphan's nested evidence stays readable despite the missing call");
 
-	assert.deepEqual(seqs(await call(captured, "history_list", { query: "edit", roles: ["tool"] }, ctx)), [2, 5, 6]);
-	assert.deepEqual(seqs(await call(captured, "history_list", { query: "pending.md", roles: ["tool"] }, ctx)), [5]);
-	assert.deepEqual(seqs(await call(captured, "history_list", { query: "orphan output", roles: ["tool"] }, ctx)), [6]);
-	assert.deepEqual(seqs(await call(captured, "history_list", { query: "orphan-nested.md", roles: ["tool"] }, ctx)), [6], "nested evidence stays findable even when the call it belongs to was never recorded");
+	assert.deepEqual((await listData(session, { query: "edit", roles: ["tool"] })).items.map(item => item.seq), [2, 5, 6]);
+	assert.deepEqual((await listData(session, { query: "pending.md", roles: ["tool"] })).items.map(item => item.seq), [5]);
+	assert.deepEqual((await listData(session, { query: "orphan output", roles: ["tool"] })).items.map(item => item.seq), [6]);
+	assert.deepEqual((await listData(session, { query: "orphan-nested.md", roles: ["tool"] })).items.map(item => item.seq), [6], "nested evidence stays findable even when the call it belongs to was never recorded");
 });
 
 test("native nested-call records are searchable, readable, and never gain a result or an address", async () => {
@@ -471,16 +478,16 @@ test("native nested-call records are searchable, readable, and never gain a resu
 		},
 	});
 
-	const found = page(await call(captured, "history_list", { query: "nested-needle" }, ctx));
+	const found = (await listData(session, { query: "nested-needle" }));
 	assert.deepEqual(found.items.map((item) => item.seq), [2], "nested arguments are part of the searchable document");
 
-	const read = resultRead<{ nested_calls: { call_count: number; complete: boolean } }>(await call(captured, "history_read", { seq: 2 }, ctx));
+	const read = (await readData(session, { seq: 2 }));
 	assert.deepEqual(read.nested_calls, { call_count: 3, complete: false }, "the host's completeness flag stays unchanged");
 	assert.equal(read.text, 'codemode {"script":"run()"}\n--- output ---\nscript finished\n--- nested calls (incomplete, 3 recorded) ---\n- codemode/1 read [ok] 12ms {"path":"nested-needle.md"}\n- codemode/2 bash [error] 4ms error: exit 1 (arguments not recorded)\n- codemode/3 spawn [unfinished] (arguments not recorded)');
 	assert.equal(read.next_offset_chars, null);
 	assert.equal("execution" in read, false, "nested records are not duplicated outside the document");
-	const rendered = read.content;
-	for (const [needle, offset] of [["nested-needle.md", earliestMatchOffsetChars(read.content, ["nested-needle.md"])], ["exit 1", earliestMatchOffsetChars(read.content, ["exit 1"])], ["unfinished", earliestMatchOffsetChars(read.content, ["unfinished"])]] as const) {
+	const rendered = read.text;
+	for (const [needle, offset] of [["nested-needle.md", earliestMatchOffsetChars(read.text, ["nested-needle.md"])], ["exit 1", earliestMatchOffsetChars(read.text, ["exit 1"])], ["unfinished", earliestMatchOffsetChars(read.text, ["unfinished"])]] as const) {
 		assert.ok(offset >= 0 && rendered.slice(offset).startsWith(needle), `nested evidence "${needle}" is readable in the document`);
 	}
 });
@@ -491,11 +498,11 @@ test("absent nested calls mean unavailable, not a known-empty record", async () 
 	const ctx = context(session);
 	toolCall(session, "plain", "read", { path: "a.md" });
 	toolResult(session, "plain", "read", "contents");
-	const listed = page(await call(captured, "history_list", { roles: ["tool"] }, ctx));
+	const listed = (await listData(session, { roles: ["tool"] }));
 	assert.equal("nested_calls" in listed.items[0]!, false, "a page row never carries nested-call evidence; one read does");
-	const read = resultRead(await call(captured, "history_read", { seq: 2 }, ctx));
+	const read = (await readData(session, { seq: 2 }));
 	assert.equal("nested_calls" in read, false);
-	assert.equal(read.content.includes("nested calls"), false);
+	assert.equal(read.text.includes("nested calls"), false);
 });
 
 test("oversized arguments and long nested records remain fully pageable and searchable", async () => {
@@ -511,14 +518,15 @@ test("oversized arguments and long nested records remain fully pageable and sear
 		},
 	});
 
-	let read = resultRead<{ nested_calls: { call_count: number; complete: boolean } }>(await call(captured, "history_read", { seq: 2, max_chars: 50_000 }, ctx));
+	let read = (await readData(session, { seq: 2, max_chars: 50_000 }));
 	assert.deepEqual(read.nested_calls, { call_count: 400, complete: true }, "the read counts every recorded call, not only the records one page can carry");
 	let document = read.text;
 	while (read.next_offset_chars !== null) {
 		const next = read.next_offset_chars;
 		const result = await call(captured, "history_read", { seq: 2, offset_chars: next, max_chars: 50_000 }, ctx);
 		assertWithinBudget(result, "bounded document page");
-		read = resultRead(result);
+		assert.ok(resultText(result).length > 0);
+		read = await readData(session, { seq: 2, offset_chars: next, max_chars: 50_000 });
 		assert.ok(read.text.length > 0, "every continuation makes progress");
 		document += read.text;
 	}
@@ -527,11 +535,11 @@ test("oversized arguments and long nested records remain fully pageable and sear
 	assertWithinBudget(await call(captured, "history_read", { seq: 2 }, ctx), "bounded first read");
 	assertWithinBudget(await call(captured, "history_list", { roles: ["tool"] }, ctx), "bounded list row");
 
-	const hit = page(await call(captured, "history_list", { query: "big.md", max_chars_per_item: 40 }, ctx));
+	const hit = (await listData(session, { query: "big.md", max_chars_per_item: 40 }));
 	assert.deepEqual(hit.items.map((item) => item.seq), [2], "the document still carries the real arguments, so a query still finds them");
-	const late = page(await call(captured, "history_list", { query: "p399.md" }, ctx)).items[0]!;
+	const late = (await listData(session, { query: "p399.md" })).items[0]!;
 	assert.equal(late.seq, 2);
-	const resumed = resultRead(await call(captured, "history_read", { seq: 2, offset_chars: late.offset_chars }, ctx));
+	const resumed = (await readData(session, { seq: 2, offset_chars: late.offset_chars }));
 	assert.ok(resumed.text.startsWith("p399.md"), "a query can jump directly to evidence beyond the first read");
 });
 
@@ -541,7 +549,8 @@ test("standalone bash execution retains command, output, and truncation path", a
 	const ctx = context(session);
 	append(session, { role: "bashExecution", command: "echo needle", output: "needle output", exitCode: 0, cancelled: false, truncated: true, fullOutputPath: "/tmp/bash-output.txt", timestamp: Date.now() });
 	const raw = await call(captured, "history_list", { roles: ["tool"] }, ctx);
-	const found = page(raw);
+	assert.match(resultText(raw), /output truncated/);
+	const found = await listData(session, { roles: ["tool"] });
 	assert.equal(found.items.length, 1);
 	assert.deepEqual(found.items[0], {
 		seq: 1,
@@ -554,10 +563,10 @@ test("standalone bash execution retains command, output, and truncation path", a
 		truncated: false,
 		content: 'bash {"command":"echo needle"}\n--- output ---\nneedle output',
 	});
-	const query = page(await call(captured, "history_list", { roles: ["tool"], query: "NEEDLE OUTPUT" }, ctx));
+	const query = (await listData(session, { roles: ["tool"], query: "NEEDLE OUTPUT" }));
 	assert.deepEqual(query.items.map((item) => item.seq), [1]);
-	const read = resultRead<{ seq: number }>(await call(captured, "history_read", { seq: 1, offset_chars: query.items[0]!.offset_chars as number }, ctx));
-	assert.equal(read.content, "needle output");
+	const read = (await readData(session, { seq: 1, offset_chars: query.items[0]!.offset_chars as number }));
+	assert.equal(read.text, "needle output");
 	assert.equal(read.seq, 1);
 });
 
@@ -567,12 +576,13 @@ test("a truncated tool run without a recorded path still reports output_truncate
 	const ctx = context(session);
 	append(session, { role: "bashExecution", command: "echo big", output: "big output", exitCode: 0, cancelled: false, truncated: true, timestamp: Date.now() });
 	const raw = await call(captured, "history_list", { roles: ["tool"] }, ctx);
-	const found = page(raw);
+	assert.match(resultText(raw), /output truncated/);
+	const found = await listData(session, { roles: ["tool"] });
 	assert.equal(found.items.length, 1);
 	const item = found.items[0]!;
 	assert.equal(item.output_truncated, true, "the truncation is reported even with no path");
 	assert.equal("full_output_path" in item, false, "no path is invented");
-	const read = resultRead<{ output_truncated?: true; full_output_path?: string }>(await call(captured, "history_read", { seq: 1 }, ctx));
+	const read = (await readData(session, { seq: 1 }));
 	assert.equal(read.output_truncated, true, "the read reports the same truncation");
 	assert.equal("full_output_path" in read, false);
 });
@@ -588,11 +598,11 @@ test("list renders paging and fold recipes across resets, and read renders a nei
 	const listed = await call(captured, "history_list", {}, ctx);
 	assert.match(rendered(listed), /→ older: \{"before":\d+\}/, "the footer prints the call to page older");
 
-	const earlier = page(await call(captured, "history_list", { before: 31, limit: 30 }, ctx));
+	const earlier = (await listData(session, { before: 31, limit: 30 }));
 	assert.deepEqual(earlier.items.map((item) => item.seq), Array.from({ length: 30 }, (_, index) => index + 1));
-	const earlierQuery = page(await call(captured, "history_list", { query: "older window", before: 31, limit: 30 }, ctx));
+	const earlierQuery = (await listData(session, { query: "older window", before: 31, limit: 30 }));
 	assert.equal(earlierQuery.items.length, 30, "queries and seq bounds recover earlier windows without a separate address");
-	const current = page(await call(captured, "history_list", { after: 30 }, ctx));
+	const current = (await listData(session, { after: 30 }));
 	assert.deepEqual(current.items.map((item) => [item.seq, item.content]), [[31, "current window"]], "the reset marker consumes no address");
 
 	toolCall(session, "t1", "bash", { command: "ls" });
@@ -602,7 +612,7 @@ test("list renders paging and fold recipes across resets, and read renders a nei
 	assert.match(rendered(folded), /→ expand: \{"after":\d+,"before":\d+,"roles":\["tool","context"\]\}/, "a folded row prints its own expand recipe");
 
 	appendText(session, "user", "needle read target");
-	const hits = page(await call(captured, "history_list", { query: "needle read target" }, ctx));
+	const hits = (await listData(session, { query: "needle read target" }));
 	const read = await call(captured, "history_read", { seq: hits.items[0]!.seq }, ctx);
 	assert.match(rendered(read), /neighborhood → `history_list`\(\{"after":\d+,"before":\d+\}\)/, "a read prints the call for surrounding events");
 });
@@ -614,12 +624,12 @@ test("compaction summary becomes context and is folded in the default list", asy
 	appendText(session, "user", "before checkpoint");
 	session.appendCompaction("summary needle", session.getLeafId()!, 100);
 	appendText(session, "assistant", "after checkpoint");
-	const regular = page(await call(captured, "history_list", {}, ctx));
+	const regular = (await listData(session, {}));
 	assert.deepEqual(regular.items.map((item) => item.role), ["user", "assistant"]);
 	const folded = regular.items[1]!.folded_before!;
 	assert.equal(folded.count, 1);
 	assert.deepEqual(folded.tools, {});
-	const contextItems = page(await call(captured, "history_list", { roles: ["context"] }, ctx));
+	const contextItems = (await listData(session, { roles: ["context"] }));
 	assert.deepEqual(contextItems.items.map((item) => [item.role, item.content]), [["context", "summary needle"]]);
 });
 
@@ -630,26 +640,26 @@ test("a query covers every role, carries match offsets and treats empty queries 
 	appendText(session, "user", "visible needle");
 	session.appendCustomMessageEntry("notesoup/boot", "developer needle", false);
 	appendText(session, "assistant", "assistant needle");
-	const all = page(await call(captured, "history_list", { query: "needle" }, ctx));
+	const all = (await listData(session, { query: "needle" }));
 	assert.deepEqual(all.items.map((item) => item.role), ["user", "context", "assistant"]);
 	assert.ok(all.items.every((item) => typeof item.seq === "number" && typeof item.offset_chars === "number"));
-	const developers = page(await call(captured, "history_list", { query: "needle", roles: ["context"] }, ctx));
+	const developers = (await listData(session, { query: "needle", roles: ["context"] }));
 	assert.deepEqual(developers.items.map((item) => item.role), ["context"]);
 	assert.equal("custom_type" in developers.items[0]!, false);
-	const first = page(await call(captured, "history_list", { query: "needle", after: 1, limit: 1 }, ctx));
+	const first = (await listData(session, { query: "needle", after: 1, limit: 1 }));
 	assert.deepEqual(first.items.map((item) => item.seq), [2]);
 	assert.equal(first.has_newer, true);
-	const next = page(await call(captured, "history_list", { query: "needle", after: first.items.at(-1)!.seq, limit: 2 }, ctx));
+	const next = (await listData(session, { query: "needle", after: first.items.at(-1)!.seq, limit: 2 }));
 	assert.deepEqual(next.items.map((item) => item.seq), [3]);
 	const absent = await call(captured, "history_list", { query: "absent" }, ctx);
-	assert.deepEqual(page(absent).items, []);
+	assert.deepEqual((await listData(session, { query: "absent" })).items, []);
 	assert.notEqual(rendered(absent).trim(), "", "an empty page says so instead of rendering nothing");
 	for (const query of ["", [], ["", ""]]) {
-		assert.deepEqual(page(await call(captured, "history_list", { query }, ctx)), page(await call(captured, "history_list", {}, ctx)), "empty queries preserve conversation folding");
-		const filters = { roles: ["context"], after: 1, before: 3 };
-		assert.deepEqual(page(await call(captured, "history_list", { ...filters, query }, ctx)), page(await call(captured, "history_list", filters, ctx)), "other filters still apply");
+		assert.deepEqual((await listData(session, { query })), (await listData(session, {})), "empty queries preserve conversation folding");
+		const filters: Parameters<typeof historyList.execute>[0] = { roles: ["context"], after: 1, before: 3 };
+		assert.deepEqual((await listData(session, { ...filters, query })), (await listData(session, filters)), "other filters still apply");
 	}
-	assert.deepEqual(page(await call(captured, "history_list", { query: ["", "needle"] }, ctx)), all, "empty entries do not turn OR into match-all");
+	assert.deepEqual((await listData(session, { query: ["", "needle"] })), all, "empty entries do not turn OR into match-all");
 });
 
 test("has_older and has_newer round-trip a session with no duplicates and no gaps", async () => {
@@ -659,26 +669,26 @@ test("has_older and has_newer round-trip a session with no duplicates and no gap
 	for (let seq = 1; seq <= 10; seq++) appendText(session, "user", `needle ${seq}`);
 
 	const forward: number[] = [];
-	let current = page(await call(captured, "history_list", { query: "needle", after: 0, limit: 3 }, ctx));
+	let current = (await listData(session, { query: "needle", after: 0, limit: 3 }));
 	assert.deepEqual(current.items.map((item) => item.seq), [1, 2, 3]);
 	assert.equal(current.has_older, false, "the first page in `from` oldest has nothing older");
 	assert.equal(current.has_newer, true);
 	forward.push(...current.items.map((item) => item.seq as number));
 	while (current.has_newer) {
 		const cursor = { after: current.items.at(-1)!.seq };
-		current = page(await call(captured, "history_list", { query: "needle", ...cursor, limit: 3 }, ctx));
+		current = (await listData(session, { query: "needle", ...cursor, limit: 3 }));
 		forward.push(...current.items.map((item) => item.seq as number));
 	}
 	assert.deepEqual(forward, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "has_newer visits every event exactly once, in order");
 
 	const backward: number[] = [];
-	current = page(await call(captured, "history_list", { query: "needle", limit: 3 }, ctx));
+	current = (await listData(session, { query: "needle", limit: 3 }));
 	assert.deepEqual(current.items.map((item) => item.seq), [8, 9, 10]);
 	assert.equal(current.has_older, true);
 	backward.push(...current.items.map((item) => item.seq as number));
 	while (current.has_older) {
 		const cursor = { before: current.items[0]!.seq };
-		current = page(await call(captured, "history_list", { query: "needle", ...cursor, limit: 3 }, ctx));
+		current = (await listData(session, { query: "needle", ...cursor, limit: 3 }));
 		backward.push(...current.items.map((item) => item.seq as number));
 	}
 	assert.deepEqual(backward, [8, 9, 10, 5, 6, 7, 2, 3, 4, 1], "has_older walks back with no duplicates and no gaps");
@@ -691,24 +701,24 @@ test("query previews start at case-insensitive literal matches and offsets read 
 	const ctx = context(session);
 	const prefix = "😀İ".repeat(1000);
 	appendText(session, "user", prefix + "NeEdLe.* trailing");
-	const found = page(await call(captured, "history_list", { query: ["absent", "needle.*"], max_chars_per_item: 8 }, ctx));
+	const found = (await listData(session, { query: ["absent", "needle.*"], max_chars_per_item: 8 }));
 	assert.equal(found.items.length, 1);
 	const hit = found.items[0]!;
 	assert.equal(hit.offset_chars, 2000);
 	assert.equal("match_offset_chars" in hit, false);
 	assert.equal(hit.content, "NeEdLe.*");
 	assert.equal(hit.truncated, true);
-	const read = resultRead<{ seq: number }>(await call(captured, "history_read", { seq: hit.seq as number, offset_chars: hit.offset_chars as number, max_chars: 8 }, ctx));
-	assert.equal(read.content, hit.content);
-	const listed = page(await call(captured, "history_list", { max_chars_per_item: 8 }, ctx));
+	const read = (await readData(session, { seq: hit.seq as number, offset_chars: hit.offset_chars as number, max_chars: 8 }));
+	assert.equal(read.text, hit.content);
+	const listed = (await listData(session, { max_chars_per_item: 8 }));
 	assert.equal(listed.items.length, 1);
 	assert.equal("offset_chars" in listed.items[0]!, false, "a list preview reports no match offset");
-	const atStart = page(await call(captured, "history_list", { query: "😀", max_chars_per_item: 4 }, ctx));
+	const atStart = (await listData(session, { query: "😀", max_chars_per_item: 4 }));
 	const zero = atStart.items[0]!;
 	assert.equal(zero.offset_chars, 0, "a match at the document start reports an explicit zero offset");
 	assert.equal(zero.content, "😀İ😀İ", "an explicit zero offset still previews from the document start");
 	assert.equal(zero.truncated, true);
-	assert.deepEqual(page(await call(captured, "history_list", { query: "needle.+" }, ctx)).items, []);
+	assert.deepEqual((await listData(session, { query: "needle.+" })).items, []);
 });
 
 test("history_read paginates one document with an accurate limit and a bounded byte cap", async () => {
@@ -717,35 +727,36 @@ test("history_read paginates one document with an accurate limit and a bounded b
 	const ctx = context(session);
 	const content = "z".repeat(TOOL_OUTPUT_MAX_BYTES * 2);
 	appendText(session, "user", content);
-	const seq = seqs(await call(captured, "history_list", { max_chars_per_item: 1 }, ctx))[0]!;
+	const seq = (await listData(session, { max_chars_per_item: 1 })).items.map(item => item.seq)[0]!;
 
 	// 50k requested chars of 64 KiB of text exceeds the byte cap, so the delivered slice stops short
 	// of the request rather than at it.
 	const full = await call(captured, "history_read", { seq, max_chars: 50_000 }, ctx);
 	assertWithinBudget(full, "history_read page");
-	const read = resultRead<{ seq: number }>(full);
+	assert.match(resultText(full), /seq 1 \| user/);
+	const read = await readData(session, { seq, max_chars: 50_000 });
 	assert.equal(read.seq, seq);
 	assert.equal(read.total_chars, content.length);
-	assert.equal(read.content, content.slice(0, read.content.length), "the delivered slice is a verbatim prefix");
+	assert.equal(read.text, content.slice(0, read.text.length), "the delivered slice is a verbatim prefix");
 	assert.equal(read.next_offset_chars !== null, true);
 	const text = full.content[0]!;
 	assert.equal(text.type === "text" && text.text.includes("READ WINDOW"), false, "no READ WINDOW block survives");
 	assert.match(text.type === "text" ? text.text : "", /\[truncated; continue at offset_chars=\d+\]$/, "a byte-capped window states where to continue");
 
-	const next = resultRead(await call(captured, "history_read", { seq, offset_chars: read.next_offset_chars!, max_chars: 50_000 }, ctx));
-	assert.equal(read.content + next.content, content.slice(0, read.content.length + next.content.length));
-	assert.equal(Array.from(read.content).length, read.next_offset_chars, "the cursor addresses the first undelivered character");
+	const next = (await readData(session, { seq, offset_chars: read.next_offset_chars!, max_chars: 50_000 }));
+	assert.equal(read.text + next.text, content.slice(0, read.text.length + next.text.length));
+	assert.equal(Array.from(read.text).length, read.next_offset_chars, "the cursor addresses the first undelivered character");
 
-	const limited = resultRead(await call(captured, "history_read", { seq, max_chars: 10 }, ctx));
-	assert.equal(limited.content, "z".repeat(10));
+	const limited = (await readData(session, { seq, max_chars: 10 }));
+	assert.equal(limited.text, "z".repeat(10));
 	const limitedText = (await call(captured, "history_read", { seq, max_chars: 10 }, ctx)).content[0]!;
 	const limitedSuffix = "\n\n[truncated; continue at offset_chars=10]";
 	assert.equal(limitedText.type === "text" && limitedText.text.endsWith(limitedSuffix), true, "a count-limited window states where to resume");
 
-	const tail = resultRead(await call(captured, "history_read", { seq, offset_chars: -10 }, ctx));
-	assert.equal(tail.content, "z".repeat(10));
+	const tail = (await readData(session, { seq, offset_chars: -10 }));
+	assert.equal(tail.text, "z".repeat(10));
 	assert.equal(tail.next_offset_chars, null, "the true end has no continuation");
-	const past = resultError(await call(captured, "history_read", { seq, offset_chars: content.length + 1 }, ctx));
+	const past = resultTextError(await call(captured, "history_read", { seq, offset_chars: content.length + 1 }, ctx));
 	assert.equal(past.code, "invalid_offset");
 	assert.match(past.message, new RegExp(`\\b${content.length}\\b`), "the refusal names the real length");
 });

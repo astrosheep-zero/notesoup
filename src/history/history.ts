@@ -179,20 +179,10 @@ export function projectHistory(rawWindows: DecodedHistoryWindow[], highestSeq: n
 }
 
 /** Summary shared by list, search and read. Full arguments/calls are in the document. */
-export const NestedCallSummarySchema = Type.Object({
-	call_count: Type.Integer({ minimum: 0 }),
-	complete: Type.Boolean({ description: "true = every nested call was recorded." }),
-}, { additionalProperties: false });
+export type NestedCallSummary = { call_count: number; complete: boolean };
+export type ToolSummary = { tool?: string; tool_status?: ToolCallStatus; output_truncated?: true; full_output_path?: string };
 
-/** Tool-run facts shared by list rows and reads; full arguments and calls live in the document. */
-export const ToolSummarySchema = Type.Object({
-	tool: Type.Optional(Type.String()),
-	tool_status: Type.Optional(ToolCallStatusSchema),
-	output_truncated: Type.Optional(Type.Literal(true)),
-	full_output_path: Type.Optional(Type.String()),
-}, { additionalProperties: false });
-
-export function toolSummary(event: HistoryEvent): Static<typeof ToolSummarySchema> {
+export function toolSummary(event: HistoryEvent): ToolSummary {
 	const execution = event.execution;
 	if (!execution) return {};
 	return {
@@ -204,35 +194,20 @@ export function toolSummary(event: HistoryEvent): Static<typeof ToolSummarySchem
 }
 
 /** Nested-call evidence is read with one event, not listed on every page row. */
-export function nestedCallSummary(event: HistoryEvent): { nested_calls?: Static<typeof NestedCallSummarySchema> } {
+export function nestedCallSummary(event: HistoryEvent): { nested_calls?: NestedCallSummary } {
 	const nested = event.execution?.nestedCalls;
 	return nested === undefined ? {} : { nested_calls: { call_count: nested.calls.length, complete: nested.complete } };
 }
 
 /** A run of tool/context events the conversation view replaces with counts. */
-export const HistoryFoldedRowSchema = Type.Object({
-	session: Type.Optional(Type.String()),
-	first_seq: Type.Integer({ minimum: 1 }),
-	last_seq: Type.Integer({ minimum: 1 }),
-	count: Type.Integer({ minimum: 1 }),
-	tools: Type.Record(Type.String(), Type.Integer({ minimum: 1 }), { description: "Count per tool name." }),
-}, { additionalProperties: false });
-export type HistoryFoldedRow = Static<typeof HistoryFoldedRowSchema>;
+export type HistoryFoldedRow = { session?: string; first_seq: number; last_seq: number; count: number; tools: Record<string, number> };
 
 /** Stable identity and a verbatim preview, starting at the search match when present. */
-export const HistoryPageItemSchema = Type.Object({
-	session: Type.Optional(Type.String()),
-	folded_before: Type.Optional(HistoryFoldedRowSchema),
-	context: Type.Optional(Type.Literal(true, { description: "A neighbor of a search hit, not a hit in this page." })),
-	seq: Type.Integer({ minimum: 1 }),
-	role: HistoryRoleSchema,
-	created_at: Type.Union([Type.String(), Type.Null()]),
-	...ToolSummarySchema.properties,
-	content: Type.String(),
-	truncated: Type.Boolean({ description: "Preview is partial." }),
-	offset_chars: Type.Optional(Type.Integer({ minimum: 0, description: "Where the preview starts." })),
-}, { additionalProperties: false });
-export type HistoryPageItem = Static<typeof HistoryPageItemSchema>;
+export type HistoryPageItem = ToolSummary & {
+	session?: string; folded_before?: HistoryFoldedRow; context?: true;
+	seq: number; role: HistoryRole; created_at: string | null;
+	content: string; truncated: boolean; offset_chars?: number;
+};
 
 /** Bound fold summaries; `count` stays exact even when some tool names do not fit. */
 export const MAX_FOLD_TOOL_NAMES = 20;

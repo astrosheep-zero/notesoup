@@ -2,13 +2,13 @@
 import { join } from "node:path";
 import { Type, type Static } from "typebox";
 import { localIso } from "../notes/frontmatter.js";
-import { createNotesStore, noteIdentity, type NoteRow, type NotesIdentity } from "../notes/index.js";
+import { compareNoteRows, createNotesStore, noteIdentity, type NoteRow, type NotesIdentity } from "../notes/index.js";
 import { projectNamespaces } from "../notes/project-namespace.js";
 import { gitCommit } from "../dream/git.js";
 import { trySqliteLock } from "../sqlite-lock.js";
 import { failure, success, type Outcome } from "../result.js";
-import { renderOutcome, resultSchema } from "./result.js";
-import { failureOf, listedFile, ListedFileSchema, NoteIdentitySchema, renderListData, snapshot, SnapshotSchema } from "./notes.js";
+import { renderOutcome } from "./result.js";
+import { failureOf, listedFile, renderListData, snapshot, type ListedFile, type Snapshot } from "./notes.js";
 
 /** The one open dream per session; the host owns where it lives. */
 type DreamOpening = { project: string; release: () => void; generation: number };
@@ -57,12 +57,7 @@ export const dreamBeginParameters = Type.Object({
 	project: Type.Optional(Type.String({ description: "Which project's pages; leave it out for this one." })),
 }, { additionalProperties: false });
 
-export const DreamBeginDataSchema = Type.Object({
-	project: Type.String(), baseline: Type.String(),
-	files: Type.Array(Type.Object({ ...ListedFileSchema.properties, last_accessed: Type.String() }, { additionalProperties: false })),
-	...SnapshotSchema,
-}, { additionalProperties: false });
-export type DreamBeginData = Static<typeof DreamBeginDataSchema>;
+export type DreamBeginData = Snapshot<ListedFile & { last_accessed: string }> & { project: string; baseline: string };
 
 function renderBeginData(data: DreamBeginData): string {
 	return `dreaming over ${data.project} (baseline ${data.baseline})\n${renderListData(data)}`;
@@ -71,7 +66,7 @@ function renderBeginData(data: DreamBeginData): string {
 export const dreamBegin = {
 	name: "dream_begin", label: "Dream begin",
 	description: "Spread one project's pages across the table — its project shelf, every session page born there, crumpled balls included. Until `dream_end` your pen works on all of them; other sessions' pages can be rewritten, not added to.",
-	parameters: dreamBeginParameters, outputSchema: resultSchema(DreamBeginDataSchema),
+	parameters: dreamBeginParameters,
 	async execute(params: Static<typeof dreamBeginParameters>, identity: NotesIdentity, state: DreamState): Promise<Outcome<DreamBeginData>> {
 		if (state.project !== undefined || state.pending !== undefined) {
 			const project = state.project ?? state.pending?.project;
@@ -98,8 +93,10 @@ export const dreamBegin = {
 					unavailable.push(...result.status.namespacesUnavailable);
 				}
 			}
-			rows.sort((a, b) => b.meta.updatedAt - a.meta.updatedAt || a.address.localeCompare(b.address));
-			const listed = snapshot(rows.map(row => ({ ...listedFile(row, identity), last_accessed: localIso(row.meta.lastAccessed) })), undefined, { namespacesUnavailable: unavailable }, renderListData);
+			rows.sort(compareNoteRows);
+			const listed = snapshot(rows.map(row => ({ ...listedFile(row, identity), last_accessed: localIso(row.meta.lastAccessed) })), undefined, { namespacesUnavailable: unavailable },
+				// Reserve the header before committing; Git object IDs are at most 64 hex digits.
+				(data) => renderBeginData({ ...data, project, baseline: "0".repeat(64) }));
 			if (!listed.ok) {
 				releaseOpening(state, opening);
 				return listed;
@@ -125,13 +122,12 @@ export const dreamBegin = {
 } as const;
 
 export const dreamForgetParameters = Type.Object({ address: Type.String({ description: "Which crumpled page goes in the bin." }) }, { additionalProperties: false });
-export const DreamForgetDataSchema = Type.Object({ ...NoteIdentitySchema }, { additionalProperties: false });
-export type DreamForgetData = Static<typeof DreamForgetDataSchema>;
+export type DreamForgetData = ReturnType<typeof noteIdentity>;
 
 export const dreamForget = {
 	name: "dream_forget", label: "Dream forget",
 	description: "Throw a crumpled page in the bin for good. Only crumpled pages go.",
-	parameters: dreamForgetParameters, outputSchema: resultSchema(DreamForgetDataSchema),
+	parameters: dreamForgetParameters,
 	async execute(params: Static<typeof dreamForgetParameters>, identity: NotesIdentity, state: DreamState): Promise<Outcome<DreamForgetData>> {
 		if (state.project === undefined) return failure("not_dreaming", NOT_DREAMING);
 		try {
@@ -144,13 +140,12 @@ export const dreamForget = {
 } as const;
 
 export const dreamEndParameters = Type.Object({}, { additionalProperties: false });
-export const DreamEndDataSchema = Type.Object({ project: Type.String(), commit: Type.Optional(Type.String()), audit_error: Type.Optional(Type.String()) }, { additionalProperties: false });
-export type DreamEndData = Static<typeof DreamEndDataSchema>;
+export type DreamEndData = { project: string; commit?: string; audit_error?: string };
 
 export const dreamEnd = {
 	name: "dream_end", label: "Dream end",
 	description: "Stack the pages, file them, close the drawer.",
-	parameters: dreamEndParameters, outputSchema: resultSchema(DreamEndDataSchema),
+	parameters: dreamEndParameters,
 	async execute(_params: Static<typeof dreamEndParameters>, identity: NotesIdentity, state: DreamState): Promise<Outcome<DreamEndData>> {
 		const project = state.project;
 		if (project === undefined) return failure("not_dreaming", NOT_DREAMING);

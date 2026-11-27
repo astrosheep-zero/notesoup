@@ -428,7 +428,7 @@ test("real AgentSession: identity changes update system teaching and the next bo
 	}
 });
 
-test("real Pi codemode receives typed notes/history outcomes, including expected errors", async () => {
+test("real Pi codemode receives strings except structured notes_read, including refusals", async () => {
 	let fixture!: Fixture;
 	fixture = await openFixture({
 		codemode: true,
@@ -440,34 +440,37 @@ const written = await tools.notes_write({ address: "smoke.md", content: "A😀�
 const listed = await tools.notes_list({});
 const read = await tools.notes_read({ address: "smoke.md", offset_chars: 1, max_chars: 2 });
 const refused = await tools.notes_read({ address: "missing.md" });
-if ("error" in written || "error" in listed || "error" in read || !("error" in refused)) throw new Error("wrong outcome");
+if (typeof written !== "string" || !written.includes("smoke.md") || typeof listed !== "string" || !listed.includes("smoke.md")) throw new Error("wrong text outcomes");
 if (read.text !== "😀界" || read.next_offset_chars !== 3) throw new Error("wrong window");
 if (refused.code !== "not_found") throw new Error("missing typed refusal");
-text({ marker: "TYPED_SMOKE", files: listed.files.map(f => f.address), body: read.text, error: refused.code });
+let plainRefusal;
+try { await tools.notes_write({ address: "../invalid", content: "no" }); }
+catch (error) { plainRefusal = String(error); }
+if (!plainRefusal || !plainRefusal.includes("invalid_address")) throw new Error("missing text refusal");
+text({ marker: "TYPED_SMOKE", body: read.text, error: refused.code });
 ` } }], "toolUse");
 			if (request === 2) return assistant(fixture, [{ type: "toolCall", id: "structured-history-smoke", name: "codemode", arguments: { code: `
 const page = await tools.history_list({ roles: ["tool"] });
-if ("error" in page) throw new Error("history list failed");
-const parent = page.items.find(item => item.tool === "codemode");
+if (typeof page !== "string") throw new Error("history list must be text");
+const parent = /seq (\\d+) \\| tool\\ntool codemode/.exec(page);
 if (!parent) throw new Error("missing codemode parent");
-const read = await tools.history_read({ seq: parent.seq });
-if ("error" in read || read.tool !== "codemode") throw new Error("missing typed tool summary");
-const calls = read.nested_calls;
-if (!calls || !read.text.includes("notes_read [error]")) throw new Error("missing nested refusal evidence");
-text({ marker: "HISTORY_SMOKE", calls: calls.call_count, complete: calls.complete });
+const read = await tools.history_read({ seq: Number(parent[1]) });
+if (typeof read !== "string" || !read.includes("tool codemode")) throw new Error("missing tool summary");
+if (!read.includes("nested calls 5 recorded, complete") || !read.includes("notes_read [error]")) throw new Error("missing nested refusal evidence");
+text({ marker: "HISTORY_SMOKE" });
 ` } }], "toolUse");
 			return assistant(fixture, [{ type: "text", text: "structured smoke complete" }]);
 		},
 	});
 	try {
-		await fixture.session.prompt("Exercise the structured tools through real codemode.");
+		await fixture.session.prompt("Exercise notes and history through real codemode.");
 		const results = fixture.sessionManager.getBranch().flatMap(entry => entry.type === "message" && entry.message.role === "toolResult" ? [entry.message] : []);
 		assert.equal(results.length, 2, "nested calls are not separate transcript events");
 		assert.ok(results.every(result => !result.isError), JSON.stringify(results));
 		const output = results.map(result => result.content.filter(part => part.type === "text").map(part => part.text).join("\n")).join("\n");
 		assert.match(output, /TYPED_SMOKE/);
 		assert.match(output, /HISTORY_SMOKE/);
-		assert.equal(results[0]!.nestedCalls?.calls.length, 4);
+		assert.equal(results[0]!.nestedCalls?.calls.length, 5);
 		assert.equal(results[0]!.nestedCalls?.complete, true);
 	} finally {
 		fixture.close();

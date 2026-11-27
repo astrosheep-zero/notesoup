@@ -70,22 +70,32 @@ test("installed-shape stdio transport exposes four operations, refuses unbound c
 	const client = new Client({ name: "fixture", version: "1" });
 	await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "mcp"], env }));
 	t.after(() => client.close());
-	assert.deepEqual((await client.listTools()).tools.map(x => x.name).sort(), ["notes_list", "notes_read", "notes_update", "notes_write"]);
+	const tools = (await client.listTools()).tools;
+	assert.deepEqual(tools.map(x => x.name).sort(), ["notes_list", "notes_read", "notes_update", "notes_write"]);
+	for (const tool of tools) {
+		if (tool.name === "notes_read") assert.equal(tool.outputSchema?.type, "object");
+		else assert.equal(tool.outputSchema, undefined);
+	}
 	const write = (id: string, content: string) => client.callTool({ name: "notes_write", arguments: { address: "scratch.md", content }, _meta: meta(id) });
 	const read = (id: string) => client.callTool({ name: "notes_read", arguments: { address: "scratch.md" }, _meta: meta(id) });
 	const writes = await Promise.all([write(ROOT, "ROOT_SENTINEL"), write(CHILD, "CHILD_SENTINEL")]);
-	assert.ok(writes.every(result => !result.isError), JSON.stringify(writes));
+	assert.ok(writes.every(result => !result.isError && result.structuredContent === undefined), JSON.stringify(writes));
 	const rootRead = await read(ROOT), childRead = await read(CHILD);
+	assert.equal((rootRead.structuredContent as { text: string }).text, "ROOT_SENTINEL");
+	assert.equal((childRead.structuredContent as { text: string }).text, "CHILD_SENTINEL");
 	assert.match(JSON.stringify(rootRead), /ROOT_SENTINEL/);
 	assert.doesNotMatch(JSON.stringify(rootRead), /CHILD_SENTINEL/);
 	assert.match(JSON.stringify(childRead), /CHILD_SENTINEL/);
 	const update = await client.callTool({ name: "notes_update", arguments: { address: "scratch.md", edits: [{ oldText: "CHILD_SENTINEL", newText: "CHILD_EDITED" }] }, _meta: meta(CHILD) });
 	assert.ok(!update.isError, JSON.stringify(update));
+	assert.equal(update.structuredContent, undefined);
 	assert.match(JSON.stringify(await read(CHILD)), /CHILD_EDITED/);
 	const listing = await client.callTool({ name: "notes_list", arguments: {}, _meta: meta(CHILD) });
 	assert.ok(!listing.isError, JSON.stringify(listing));
+	assert.equal(listing.structuredContent, undefined);
 	assert.match(JSON.stringify(listing), /scratch\.md/);
 	const unbound = await client.callTool({ name: "notes_read", arguments: { address: "scratch.md" }, _meta: { [`${prefix}root_conversation_id`]: ROOT } });
 	assert.equal(unbound.isError, true);
+	assert.ok(unbound.structuredContent);
 	assert.doesNotMatch(JSON.stringify(unbound), /ROOT_SENTINEL|CHILD_EDITED/);
 });

@@ -29,12 +29,12 @@ export function structuredBytes(value: unknown): number {
 	return Buffer.byteLength(JSON.stringify(value), "utf8");
 }
 
-/**
- * The one bound: the rendered text and the structured payload must both fit, and the rendered
- * measure covers everything the renderer puts around the payload, headers and footers included.
- */
-export function fitsResult<T>(result: Outcome<T>, render: (result: Outcome<T>) => string): boolean {
-	return Buffer.byteLength(render(result), "utf8") <= TOOL_OUTPUT_MAX_BYTES && structuredBytes(wireResult(result)) <= TOOL_OUTPUT_MAX_BYTES;
+export function fitsText(text: string): boolean {
+	return Buffer.byteLength(text, "utf8") <= TOOL_OUTPUT_MAX_BYTES;
+}
+
+export function fitsResult<T>(result: Outcome<T>, render: Renderer<T>): boolean {
+	return fitsText(render(result)) && structuredBytes(wireResult(result)) <= TOOL_OUTPUT_MAX_BYTES;
 }
 
 /** `text` is verbatim, with no marker inserted, so windows concatenate back into the source. */
@@ -67,7 +67,8 @@ export function readTextWindow<T>(
 	offset: number | undefined,
 	limit: number | undefined,
 	makeData: (window: TextWindow) => T,
-	render: (result: Outcome<T>) => string,
+	render: Renderer<T>,
+	fitsOutcome: (result: Outcome<T>) => boolean = (result) => fitsText(render(result)),
 ): Outcome<T> {
 	const chars = Array.from(text);
 	const requested = offset ?? 0;
@@ -83,7 +84,7 @@ export function readTextWindow<T>(
 			next_offset_chars: end < chars.length ? end : null,
 		};
 	};
-	const fits = (delivered: number): boolean => fitsResult(success(makeData(window(delivered))), render);
+	const fits = (delivered: number): boolean => fitsOutcome(success(makeData(window(delivered))));
 	// Test the full range first: its footer can disappear at the end of the document, and an
 	// empty source is a complete window rather than a refusal.
 	if (fits(range)) return success(makeData(window(range)));
@@ -111,7 +112,7 @@ export type Operation<TParams extends TSchema, TData, TRest extends readonly unk
 	/** Absent leaves concurrency to the host default. */
 	readonly executionMode?: "sequential" | "parallel";
 	/** Schema of wireResult(outcome), not the internal outcome envelope. */
-	readonly outputSchema: TSchema;
+	readonly outputSchema?: TSchema;
 	readonly execute: (params: Static<TParams>, ...rest: TRest) => Promise<Outcome<TData>>;
 	readonly render: Renderer<TData>;
 };

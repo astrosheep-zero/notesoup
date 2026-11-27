@@ -1,13 +1,13 @@
-/** Host-neutral history operations: one bounded payload for text and structured results. */
+/** Host-neutral history operations: bounded plain-text output. */
 import { Type, type Static } from "typebox";
 import { HISTORY_PREVIEW_CHARS, MAX_READ_WINDOW_CHARS, TOOL_OUTPUT_LIMIT } from "./output.js";
 import { failure, success, type Outcome } from "../result.js";
-import { fitsResult, resultSchema, readTextWindow, renderOutcome, renderTextWindow, TextWindowRequestSchema, TextWindowSchema, type Operation } from "./result.js";
-import { historyRoles, searchQuery } from "./schema.js";
+import { fitsText, readTextWindow, renderOutcome, renderTextWindow, TextWindowRequestSchema, type TextWindow, type Operation } from "./result.js";
+import { historyRoles, parseIsoTimestamp, searchQuery } from "./schema.js";
 import { InvalidQueryError, searchQueries } from "../text-match.js";
-import { HistoryPageSchema, CorpusCollector, isMultiPage, markMultiPage, selectPage, type HistoryPage, type HistoryPageResult, type HistorySelection } from "../history/query.js";
+import { CorpusCollector, isMultiPage, markMultiPage, selectPage, type HistoryPage, type HistoryPageResult, type HistorySelection } from "../history/query.js";
 import { currentHistory, loadHistoryRepresentative, loadHistorySession, loadHistorySummary, matchesSession, parseSessionSelector, resolveSession, resolveSummaryForSelection, sessionIdentity, type HistoryContext, type HistorySession } from "../history/corpus.js";
-import { allItems, eventDocument, nestedCallSummary, toolSummary, HistoryRoleSchema, NestedCallSummarySchema, ToolSummarySchema, type HistoryBound, type HistoryEvent, type HistoryFoldedRow, type HistoryPageItem, type HistoryProjection } from "../history/history.js";
+import { allItems, eventDocument, nestedCallSummary, toolSummary, type HistoryRole, type NestedCallSummary, type ToolSummary, type HistoryBound, type HistoryEvent, type HistoryFoldedRow, type HistoryPageItem, type HistoryProjection } from "../history/history.js";
 
 const WILDCARD_CONCURRENCY = 12;
 
@@ -32,17 +32,10 @@ async function loadOverviewSession(
 }
 
 /** One read: identity, tool summary and a flat document slice. */
-const HistoryReadDataSchema = Type.Object({
-	session: Type.Optional(Type.String()),
-	notice: Type.Optional(Type.String()),
-	seq: Type.Integer({ minimum: 1 }),
-	role: HistoryRoleSchema,
-	created_at: Type.Union([Type.String(), Type.Null()]),
-	...ToolSummarySchema.properties,
-	nested_calls: Type.Optional(NestedCallSummarySchema),
-	...TextWindowSchema.properties,
-}, { additionalProperties: false });
-type HistoryReadData = Static<typeof HistoryReadDataSchema>;
+type HistoryReadData = ToolSummary & TextWindow & {
+	session?: string; notice?: string; seq: number; role: HistoryRole;
+	created_at: string | null; nested_calls?: NestedCallSummary;
+};
 
 /* ------------------------------------------------------------------ rendering */
 
@@ -127,16 +120,14 @@ export const historyListParameters = Type.Object({
 	max_chars_per_item: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_READ_WINDOW_CHARS, description: "How much of each entry to show." })),
 }, { additionalProperties: false });
 
-const ISO_8601 = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 function parseBound(name: "after" | "before", value?: number | string): Outcome<HistoryBound | undefined> {
 	if (value === undefined) return success(undefined);
 	if (typeof value === "number" || /^\d+$/.test(value)) {
 		const seq = Number(value);
 		if (Number.isSafeInteger(seq) && seq >= 0) return success({ seq });
 	} else if (typeof value === "string") {
-		const match = ISO_8601.exec(value);
-		const at = match ? Date.parse(match[1] ? value : `${value}Z`) : NaN;
-		if (!Number.isNaN(at) && new Date(value.slice(0, 10)).toISOString().startsWith(value.slice(0, 10))) return success({ at });
+		const at = parseIsoTimestamp(value);
+		if (at !== undefined) return success({ at });
 	}
 	return failure("invalid_bounds", `\`${name}\` must be a non-negative integer seq or an ISO 8601 time; got ${JSON.stringify(value)}.`);
 }
@@ -161,13 +152,12 @@ export const historyList: Operation<typeof historyListParameters, HistoryPage, [
 	label: "History list items",
 	description: "Flip back through the record, a page at a time. Another session: its ID. `*` pulls every recent session off the shelf; add `query` to search them.",
 	parameters: historyListParameters,
-	outputSchema: resultSchema(HistoryPageSchema),
 	async execute(params, context, wrapText = plainText) {
 		const selection = parseSelection(params);
 		if (!selection.ok) return selection;
 		const scoped = selection.data;
 		// Charge wrapped rendering, identities, notices and recipes, not only event previews.
-		const fits = (page: HistoryPage) => fitsResult(success(page), (result) => wrapText(renderOutcome(result, renderPage)));
+		const fits = (page: HistoryPage) => fitsText(wrapText(renderPage(page)));
 		const maxChars = params.max_chars_per_item ?? HISTORY_PREVIEW_CHARS;
 		if (params.session === undefined) return pageOutcome(selectPage(await currentHistory(context), scoped, fits, maxChars));
 		const selector = parseSessionSelector(params.session);
@@ -249,9 +239,8 @@ export const historyReadParameters = Type.Object({ session: Type.Optional(Type.S
 export const historyRead: Operation<typeof historyReadParameters, HistoryReadData, [HistoryContext, HistoryTextWrapper?]> = {
 	name: "history_read",
 	label: "History read item",
-	description: "Open one entry: what was called, what came back, the calls nested inside. Long entries come in slices; follow `next_offset_chars`.",
+	description: "Open one entry: what was called, what came back, the calls nested inside. Long entries come in slices; follow the continuation `offset_chars`.",
 	parameters: historyReadParameters,
-	outputSchema: resultSchema(HistoryReadDataSchema),
 	async execute(params, context, wrapText = plainText) {
 		let projection;
 		let identity: { session?: string; notice?: string } = {};

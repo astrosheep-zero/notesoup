@@ -15,6 +15,10 @@ import { applyNotePolicy, assertNoteUnlocked, effectiveNotePolicy, MAX_PINNED_NO
 
 export type { NoteMeta, Origin, Scope };
 
+export function compareNoteRows(a: { address: string; meta: { updatedAt: number } }, b: { address: string; meta: { updatedAt: number } }): number {
+	return b.meta.updatedAt - a.meta.updatedAt || a.address.localeCompare(b.address);
+}
+
 export type NoteRow = { address: string; scope: Scope; path: string; meta: NoteMeta; body: string; sizeBytes: number };
 
 // Recency sorts tie-break by address, so two writes sharing one Date.now() tick would silently invert the recent-first contract. Write stamps are strictly increasing per process.
@@ -543,7 +547,7 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 		for await (const row of scan(stableOptions, status)) {
 			rows.push({ ...row, sizeBytes: Buffer.byteLength(row.body, "utf8") });
 		}
-		rows.sort((a, b) => b.meta.updatedAt - a.meta.updatedAt || a.address.localeCompare(b.address));
+		rows.sort(compareNoteRows);
 		return { rows, status: status ?? { namespacesUnavailable: [] } };
 	}
 

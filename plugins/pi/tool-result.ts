@@ -4,7 +4,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import type { Static, TSchema } from "typebox";
 import type { Outcome } from "../../src/result.js";
-import { wireResult, type Operation, type Renderer } from "../../src/tools/result.js";
+import { wireResult, type Operation } from "../../src/tools/result.js";
 
 /** Pi's JSON envelope for reset and budget tools; details carry only log/UI metadata. */
 export function output(value: unknown, details?: unknown, terminate = false) {
@@ -14,10 +14,10 @@ export function output(value: unknown, details?: unknown, terminate = false) {
 }
 
 /** Operation data is schema-derived JSON; only the unresolved generic needs a JsonValue assertion. */
-function piOperationResult<TData, TDetails = undefined>(render: Renderer<TData>, outcome: Outcome<TData>, details?: TDetails): AgentToolResult<TDetails> {
+function piOperationResult<TData, TDetails = undefined>(operation: Pick<Operation<TSchema, TData, []>, "render" | "outputSchema">, outcome: Outcome<TData>, details?: TDetails): AgentToolResult<TDetails> {
 	return {
-		content: [{ type: "text", text: render(outcome) }],
-		structuredContent: wireResult(outcome) as unknown as JsonValue,
+		content: [{ type: "text", text: operation.render(outcome) }],
+		...(operation.outputSchema !== undefined ? { structuredContent: wireResult(outcome) as unknown as JsonValue } : {}),
 		isError: !outcome.ok,
 		details: details as TDetails,
 	};
@@ -45,14 +45,14 @@ export function registerOperation<TParams extends TSchema, TData, TRest extends 
 		label: operation.label,
 		description: operation.description,
 		parameters: operation.parameters,
-		outputSchema: operation.outputSchema,
+		...(operation.outputSchema ? { outputSchema: operation.outputSchema } : {}),
 		executionMode: operation.executionMode,
 		...(namespace ? { namespace } : {}),
 		...(exposure ? { exposure } : {}),
 		...renderers,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const result = await run(params, ctx);
-			return piOperationResult(operation.render, result, result.details);
+			return piOperationResult(operation, result, result.details);
 		},
 	}));
 }
