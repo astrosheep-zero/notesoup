@@ -1,8 +1,12 @@
 /** Claude's persisted main transcript -> the shared history projection. No inference-context API. */
+import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
+import { StringDecoder } from "node:string_decoder";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { contentText, projectHistory, type DecodedHistoryItem, type DecodedHistoryWindow, type HistoryProjection } from "./history.js";
+
+const STREAM_FILE_BYTES = 64 * 1024 * 1024;
 
 class UnpersistedClaudeHead extends Error {
 	constructor() { super("Claude history active head is not persisted yet; retry after the transcript write"); }
@@ -301,6 +305,43 @@ function offlineClaudeHeadFromRows(rows: Row[]): string {
 /** Select an offline head and build its projection from the same decoded records. */
 export function offlineClaudeHistoryFromJsonl(text: string, sessionId: string): ClaudeHistoryProjection {
 	const rows = rowsOf(text);
+	return claudeHistoryFromRows(rows, { sessionId, headUuid: offlineClaudeHeadFromRows(rows) });
+}
+
+/** Stream oversized Claude JSONL files line-by-line so >512 MiB transcripts never hit V8's string limit. */
+export async function offlineClaudeHistoryFromFile(path: string, sessionId: string, sizeHint?: number): Promise<ClaudeHistoryProjection> {
+	const size = sizeHint ?? (await stat(path)).size;
+	if (size < STREAM_FILE_BYTES) return offlineClaudeHistoryFromJsonl(await readFile(path, "utf8"), sessionId);
+	const rows: Row[] = [];
+	const decoder = new StringDecoder("utf8");
+	let remainder = "";
+	let lineNumber = 0;
+	const parseLine = (line: string, allowIncompleteTail: boolean) => {
+		if (line.trim() === "") return;
+		let value: unknown;
+		try { value = JSON.parse(line); }
+		catch {
+			if (allowIncompleteTail) return;
+			throw new Error(`malformed Claude transcript JSON at line ${lineNumber}`);
+		}
+		if (!object(value) || typeof value.type !== "string") throw new Error(`invalid Claude transcript record at line ${lineNumber}`);
+		if (MESSAGE_TYPES.has(value.type)) rows.push(value);
+	};
+	for await (const chunk of createReadStream(path, { highWaterMark: 1024 * 1024 })) {
+		const text = remainder + decoder.write(chunk as Buffer);
+		let start = 0;
+		for (let nl = text.indexOf("\n"); nl >= 0; nl = text.indexOf("\n", start)) {
+			lineNumber++;
+			parseLine(text.slice(start, nl), false);
+			start = nl + 1;
+		}
+		remainder = text.slice(start);
+	}
+	remainder += decoder.end();
+	if (remainder.length > 0) {
+		lineNumber++;
+		parseLine(remainder, true);
+	}
 	return claudeHistoryFromRows(rows, { sessionId, headUuid: offlineClaudeHeadFromRows(rows) });
 }
 

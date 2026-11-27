@@ -8,6 +8,8 @@ notesoup uses Pi's session branch as the durable source of truth. It does not ma
 | --- | --- | --- |
 | `index.ts` | The curated host-neutral core surface: the notes library, the boot snapshot/renderer and bindings, the shared operations, and the budget prose | Host entry only; the core never imports a plugin |
 | `plugins/pi/index.ts` | The Pi plugin entry: default extension and `createNotesoup` | Pi only; composed from the domains |
+| `plugins/mcp/` | Expose shared tool operations over stdio; validate arguments, then resolve identity for this request | No host session, hook, rollout, or process-cwd assumptions |
+| `plugins/codex/`, `plugins/antigravity/` | Bind each native caller, register MCP and inject the shared notes snapshot through host hooks | Each owns its identity and lifecycle; neither imports the other |
 | `plugins/claude/src/` | Claude Code helper, live transcript/head binding and threshold derivation | Claude only; wire decoding is shared under `src/history/claude.ts` |
 | `notes/identity.ts`, `notes/store.ts`, `notes/address.ts`, `notes/paths.ts` | Explicit `NotesIdentity`, filesystem notebooks, metadata, addressing and mutations | Node filesystem, no SDK or host environment identity |
 | `boot/snapshot.ts` | Load each of the five notebooks once; isolate filesystem errno failures | Explicit identity, captured time and optional scope loader |

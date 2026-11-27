@@ -1,5 +1,6 @@
 /** Recorded details live once, in the pageable event document; tools expose a small summary. */
 import { Type, type Static } from "typebox";
+import { sliceCodePoints } from "../text-match.js";
 
 /** The four public roles a history event carries on the wire, in presentation order. */
 export const HistoryRoleSchema = Type.Union([Type.Literal("user"), Type.Literal("assistant"), Type.Literal("tool"), Type.Literal("context")]);
@@ -242,17 +243,16 @@ export const MAX_FOLD_TOOL_NAME_CHARS = 120;
 /** A bounded preview of one event from `matchOffset` on, plus its identity facts. */
 export function visibleItem(event: HistoryEvent, maxChars: number, matchOffset?: number): HistoryPageItem {
 	const document = eventDocument(event);
-	const chars = Array.from(document);
 	const start = matchOffset ?? 0;
 	// A negative budget would cut the tail and still call the result a prefix.
 	const limit = Math.max(0, maxChars);
-	const truncated = start > 0 || start + limit < chars.length;
+	const { text: content, truncated } = sliceCodePoints(document, start, limit);
 	return {
 		seq: event.seq,
 		role: event.role,
 		created_at: event.createdAt ?? null,
 		...toolSummary(event),
-		content: truncated ? chars.slice(start, start + limit).join("") : document,
+		content,
 		truncated,
 		...(matchOffset === undefined ? {} : { offset_chars: matchOffset }),
 	};
@@ -262,8 +262,19 @@ export function allItems(projection: HistoryProjection): HistoryEvent[] {
 	return projection.windows.flatMap((current) => current.items);
 }
 
+const timestamps = new WeakMap<HistoryEvent, number>();
+
+/** Memoized `Date.parse(event.createdAt)` (NaN when missing or invalid). */
+export function eventTimestampMs(event: HistoryEvent): number {
+	const cached = timestamps.get(event);
+	if (cached !== undefined) return cached;
+	const parsed = event.createdAt ? Date.parse(event.createdAt) : NaN;
+	timestamps.set(event, parsed);
+	return parsed;
+}
+
 function compareBound(event: HistoryEvent, bound: HistoryBound): number {
-	return "seq" in bound ? event.seq - bound.seq : Date.parse(event.createdAt ?? "") - bound.at;
+	return "seq" in bound ? event.seq - bound.seq : eventTimestampMs(event) - bound.at;
 }
 
 export function matchesFilter(event: HistoryEvent, { after, before, roles }: HistoryFilter): boolean {

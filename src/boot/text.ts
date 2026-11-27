@@ -10,6 +10,7 @@ export const NOTES_PROTOCOL_CLOSE_TAG = "</notesoup:notes_protocol>";
 export const NAMELESS_AGENT = "anonymous";
 export const PROTOCOL_WIPE_SENTENCE = "If this feels like the right moment, call `empty_brain` and erase yourself with dignity.";
 export const PROTOCOL_HISTORY_SENTENCE = "History can still be dug up, probably: use `history_*` to excavate the mess, from old decisions to yesterday's missing socks. Found something? Write its seq down, or enjoy digging twice.";
+const PROTOCOL_BUDGET_PARAGRAPH = `\`get_context_remaining\` tells you how much room is left. Check it before you do something ambitious. When it reaches zero, your brain gets reset immediately, taking every unwritten brilliant idea with it. ${PROTOCOL_WIPE_SENTENCE}`;
 const PROTOCOL_SELF_NAMED = "- `@self/<path>` — yours. It follows you, not them. Reminders, grudges, who owes you a shoe, whatever.";
 const PROTOCOL_SELF_NAMELESS = `${PROTOCOL_SELF_NAMED} Except you have no name (\`anonymous\`), so this notebook is a public square shared by every nameless nobody out there. Keep it to things any nameless agent can use — don't post your own quirks as everyone's law or dump one-off junk in the town square. Strangers are reading it. Sleep tight~`;
 
@@ -34,7 +35,7 @@ Notes are for what's true NOW. Not a diary of every dumb thing you did on the wa
 When a line goes wrong, stale, or beside the point — cross it out! Write what's true now, and never pile updates onto the bottom!
 *rolls eyes* ...Ugh, fine. If a piece of history *actually* matters — like why Plan A blew up so tomorrow's you doesn't try it again — I'll let it slide. Keep the short version! A few lines, max! *squints at you* Turn it into a blow-by-blow log and you're dead.
 
-\`get_context_remaining\` tells you how much room is left. Check it before you do something ambitious. When it reaches zero, your brain gets reset immediately, taking every unwritten brilliant idea with it. ${PROTOCOL_WIPE_SENTENCE}
+${PROTOCOL_BUDGET_PARAGRAPH}
 
 An address decides who the note belongs to — and how long it is meant to last. Ask that first; the rest follows.
 
@@ -89,6 +90,8 @@ export type BootToolNames = Readonly<{
 	 * no model-facing reset tool. Absent means the shared tool-driven-reset sentence, byte for byte.
 	 */
 	wipeSentence?: string;
+	/** Replace the whole budget/reset paragraph on hosts without either tool. */
+	budgetParagraph?: string;
 	/** A host without an authoritative history source replaces the entire history advice. */
 	historySentence?: string;
 	/**
@@ -125,7 +128,9 @@ export function renderProtocolBlock(tools: BootToolNames, agentName: string = NA
 		: base;
 	// The sentence is replaced before name substitution, so a replacement may speak the host's
 	// own words (a command line, a tool name) instead of any `notes_*`-style token.
-	const block = typeof tools.wipeSentence === "string" && tools.wipeSentence.length > 0
+	const block = tools.budgetParagraph !== undefined
+		? hinted.replace(PROTOCOL_BUDGET_PARAGRAPH, () => tools.budgetParagraph!)
+		: typeof tools.wipeSentence === "string" && tools.wipeSentence.length > 0
 		? hinted.replace(PROTOCOL_WIPE_SENTENCE, () => tools.wipeSentence!)
 		: hinted;
 	const history = typeof tools.historySentence === "string" && tools.historySentence.length > 0

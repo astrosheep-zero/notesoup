@@ -6,8 +6,30 @@ import { fitsResult, resultSchema, readTextWindow, renderOutcome, renderTextWind
 import { historyRoles, searchQuery } from "./schema.js";
 import { InvalidQueryError, searchQueries } from "../text-match.js";
 import { HistoryPageSchema, CorpusCollector, isMultiPage, markMultiPage, selectPage, type HistoryPage, type HistoryPageResult, type HistorySelection } from "../history/query.js";
-import { currentHistory, loadHistoryRepresentative, loadHistorySession, matchesSession, parseSessionSelector, resolveSession, sessionIdentity, type HistoryContext } from "../history/corpus.js";
-import { allItems, eventDocument, nestedCallSummary, toolSummary, HistoryRoleSchema, NestedCallSummarySchema, ToolSummarySchema, type HistoryBound, type HistoryFoldedRow, type HistoryPageItem } from "../history/history.js";
+import { currentHistory, loadHistoryRepresentative, loadHistorySession, loadHistorySummary, matchesSession, parseSessionSelector, resolveSession, resolveSummaryForSelection, sessionIdentity, type HistoryContext, type HistorySession } from "../history/corpus.js";
+import { allItems, eventDocument, nestedCallSummary, toolSummary, HistoryRoleSchema, NestedCallSummarySchema, ToolSummarySchema, type HistoryBound, type HistoryEvent, type HistoryFoldedRow, type HistoryPageItem, type HistoryProjection } from "../history/history.js";
+
+const WILDCARD_CONCURRENCY = 12;
+
+async function loadOverviewSession(
+	session: HistorySession,
+	scoped: HistorySelection,
+): Promise<{ projection?: HistoryProjection; event?: HistoryEvent; notice?: string } | undefined> {
+	if (session.loadSummary) {
+		const summary = await loadHistorySummary(session);
+		if (!summary.ok) return undefined;
+		const resolved = resolveSummaryForSelection(summary.data, scoped);
+		if (resolved.kind === "empty") return undefined;
+		if (resolved.kind === "hit") return { event: resolved.event, notice: resolved.notice };
+		if (summary.data.loaded) return { projection: summary.data.loaded.projection, notice: summary.data.loaded.notice };
+	} else if (!scoped.roles && !scoped.after && !scoped.before && session.loadRepresentative) {
+		const rep = await loadHistoryRepresentative(session);
+		return rep.ok ? { event: rep.data.event, notice: rep.data.notice } : undefined;
+	}
+	const loaded = await loadHistorySession(session);
+	if (!loaded.ok || !loaded.data) return undefined;
+	return { projection: loaded.data.projection, notice: loaded.data.notice };
+}
 
 /** One read: identity, tool summary and a flat document slice. */
 const HistoryReadDataSchema = Type.Object({
@@ -152,26 +174,57 @@ export const historyList: Operation<typeof historyListParameters, HistoryPage, [
 		if (!selector.ok) return selector;
 		const corpus = "corpus" in context ? context.corpus : undefined;
 		if (selector.data.wildcard) {
-			const { after, before, query, roles } = scoped;
+			const { after, before, query } = scoped;
 			if ((after && "seq" in after) || (before && "seq" in before)) return failure("invalid_bounds", "Wildcard history requires times, not seqs, for `after` and `before`.");
 			if (corpus === undefined) return failure("unknown_session", "This host supplied no cross-session history corpus.");
 			const sessions = (await corpus.sessions(selector.data.harness)).filter((session) => matchesSession(session, selector.data));
-			if (!query) sessions.sort((a, b) => (after ? a.modifiedAt - b.modifiedAt : b.modifiedAt - a.modifiedAt) || sessionIdentity(a).localeCompare(sessionIdentity(b)));
-			const representative = !query && !roles && !after && !before;
 			const collector = new CorpusCollector(scoped);
-			let qualifying = 0;
 			const notices: string[] = [];
 			let unvisited = false;
-			for (const [index, session] of sessions.entries()) {
-				const result = representative ? await loadHistoryRepresentative(session) : await loadHistorySession(session, query);
-				if (!result.ok || !result.data) continue;
-				const added = "projection" in result.data ? collector.add(sessionIdentity(session), result.data.projection) : collector.addRepresentative(sessionIdentity(session), result.data.event);
-				if (!added) continue;
-				qualifying++;
-				if (result.data.notice) notices.push(`session ${sessionIdentity(session)}: ${result.data.notice}`);
-				if (!query && qualifying >= Math.min(500, Math.max(1, params.limit ?? 20))) {
-					unvisited = index + 1 < sessions.length;
-					break;
+			if (query) {
+				const hasTimeBounds = after !== undefined || before !== undefined;
+				const noticesByIndex = new Array<string | undefined>(sessions.length);
+				let next = 0;
+				const workers = Math.min(WILDCARD_CONCURRENCY, sessions.length);
+				await Promise.all(Array.from({ length: workers }, async () => {
+					while (next < sessions.length) {
+						const index = next++;
+						const session = sessions[index]!;
+						if (hasTimeBounds && session.peekSummary) {
+							const summary = await session.peekSummary();
+							if (summary && resolveSummaryForSelection(summary, scoped).kind === "empty") continue;
+						}
+						const result = await loadHistorySession(session, query);
+						if (!result.ok || !result.data) continue;
+						collector.add(sessionIdentity(session), result.data.projection);
+						if (result.data.notice) noticesByIndex[index] = `session ${sessionIdentity(session)}: ${result.data.notice}`;
+					}
+				}));
+				for (const entry of noticesByIndex) if (entry) notices.push(entry);
+			} else {
+				sessions.sort((a, b) => (after ? a.modifiedAt - b.modifiedAt : b.modifiedAt - a.modifiedAt) || sessionIdentity(a).localeCompare(sessionIdentity(b)));
+				const targetCount = Math.min(500, Math.max(1, params.limit ?? 20));
+				let qualifying = 0;
+				for (let offset = 0; offset < sessions.length && qualifying < targetCount;) {
+					const batchSize = Math.min(WILDCARD_CONCURRENCY, targetCount - qualifying, sessions.length - offset);
+					const batch = sessions.slice(offset, offset + batchSize);
+					const loaded = await Promise.all(batch.map((session) => loadOverviewSession(session, scoped)));
+					for (let i = 0; i < batch.length; i++) {
+						const session = batch[i]!;
+						const item = loaded[i];
+						if (!item) continue;
+						const added = item.projection !== undefined
+							? collector.add(sessionIdentity(session), item.projection)
+							: collector.addRepresentative(sessionIdentity(session), item.event);
+						if (!added) continue;
+						qualifying++;
+						if (item.notice) notices.push(`session ${sessionIdentity(session)}: ${item.notice}`);
+						if (qualifying >= targetCount) {
+							unvisited = offset + i + 1 < sessions.length;
+							break;
+						}
+					}
+					offset += batch.length;
 				}
 			}
 			const notice = notices.length ? { notice: notices.join("") } : {};

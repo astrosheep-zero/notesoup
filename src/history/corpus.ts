@@ -1,11 +1,21 @@
 /** A read-only history corpus: identity/discovery is separate from loading a projection. */
 import { failure, success, type Outcome } from "../result.js";
-import type { HistoryEvent, HistoryProjection } from "./history.js";
-import { sessionRepresentative } from "./query.js";
+import type { HistoryEvent, HistoryProjection, HistoryRole } from "./history.js";
+import { sessionRepresentative, type HistorySelection } from "./query.js";
 
 export type HistoryHarness = "pi" | "claude" | "codex" | "dsh";
 export type HistorySessionData = { projection: HistoryProjection; notice?: string };
 export type HistorySessionRepresentative = { event: HistoryEvent | undefined; notice?: string };
+export type HistorySessionSummary = {
+	event: HistoryEvent | undefined;
+	latestByRole: Partial<Record<HistoryRole, HistoryEvent>>;
+	minCreatedAt: number | null;
+	maxCreatedAt: number | null;
+	hasUntimed: boolean;
+	notice?: string;
+	/** Populated only on a cold miss so partial-overlap callers reuse the decoded projection without rereading. */
+	loaded?: HistorySessionData;
+};
 export type HistorySession = {
 	harness: HistoryHarness;
 	id: string;
@@ -13,6 +23,10 @@ export type HistorySession = {
 	load(queries?: readonly string[]): Promise<HistorySessionData | undefined>;
 	/** Strict, unfiltered overview only; never used for a live binding or filtered history. */
 	loadRepresentative?(): Promise<HistorySessionRepresentative>;
+	/** Strict summary (default representative, latest per role, exact time span); loads & caches on miss. */
+	loadSummary?(): Promise<HistorySessionSummary>;
+	/** Read-only check of an already warm, validated summary; returns undefined on miss without decoding. */
+	peekSummary?(): Promise<HistorySessionSummary | undefined>;
 };
 export type HistoryCorpus = {
 	currentHarness: HistoryHarness;
@@ -59,6 +73,41 @@ export async function resolveSession(corpus: HistoryCorpus | undefined, selector
 	if (matches.length === 0) return failure("unknown_session", `No local session matches ${JSON.stringify(selector.harness ? `${selector.harness}:${selector.id}` : selector.id)}.`);
 	if (matches.length > 1) return failure("ambiguous_session", `Session selector is ambiguous: ${matches.slice(0, 5).map(sessionIdentity).join(", ")}${matches.length > 5 ? ` (${matches.length - 5} more)` : ""}. Pass a longer ID or a harness-qualified ID.`);
 	return success(matches[0]!);
+}
+
+export type SummaryResolution =
+	| { kind: "empty" }
+	| { kind: "hit"; event: HistoryEvent | undefined; notice?: string }
+	| { kind: "miss" };
+
+/** Decide whether a strict summary proves 0 matches, gives an exact representative, or needs full decoding. */
+export function resolveSummaryForSelection(summary: HistorySessionSummary, scoped: HistorySelection): SummaryResolution {
+	const afterAt = scoped.after && "at" in scoped.after ? scoped.after.at : undefined;
+	const beforeAt = scoped.before && "at" in scoped.before ? scoped.before.at : undefined;
+	if (afterAt !== undefined || beforeAt !== undefined) {
+		if (summary.maxCreatedAt === null || summary.minCreatedAt === null) return { kind: "empty" };
+		if (afterAt !== undefined && summary.maxCreatedAt <= afterAt) return { kind: "empty" };
+		if (beforeAt !== undefined && summary.minCreatedAt >= beforeAt) return { kind: "empty" };
+	}
+	if (scoped.query?.length) return { kind: "miss" };
+	const fullyInsideBounds = (afterAt === undefined && beforeAt === undefined)
+		|| (!summary.hasUntimed && summary.minCreatedAt !== null && summary.maxCreatedAt !== null
+			&& (afterAt === undefined || summary.minCreatedAt > afterAt)
+			&& (beforeAt === undefined || summary.maxCreatedAt < beforeAt));
+	if (!fullyInsideBounds) return { kind: "miss" };
+	if (!scoped.roles) return { kind: "hit", event: summary.event, notice: summary.notice };
+	let best: HistoryEvent | undefined;
+	for (const role of scoped.roles) {
+		const candidate = summary.latestByRole[role];
+		if (candidate && (!best || candidate.seq > best.seq)) best = candidate;
+	}
+	return { kind: "hit", event: best, notice: summary.notice };
+}
+
+export async function loadHistorySummary(session: HistorySession): Promise<Outcome<HistorySessionSummary>> {
+	if (!session.loadSummary) return failure("history_unavailable", `Session ${sessionIdentity(session)} has no summary loader`);
+	try { return success(await session.loadSummary()); }
+	catch (error) { return unavailableSession(session, error); }
 }
 
 export async function loadHistoryRepresentative(session: HistorySession): Promise<Outcome<HistorySessionRepresentative>> {

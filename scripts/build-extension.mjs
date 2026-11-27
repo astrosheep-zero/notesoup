@@ -12,14 +12,16 @@ for (const [source, projection] of projections) {
 	copyFileSync(source, projection);
 }
 
-await build({
-	entryPoints: ["plugins/codex/src/cli.ts"],
-	outfile: "plugins/codex/dist/codex/notesoup.js",
-	bundle: true,
-	platform: "node",
-	format: "esm",
-	target: "node22",
-});
+for (const host of ["codex", "antigravity"]) {
+	await build({
+		entryPoints: [`plugins/${host}/src/cli.ts`],
+		outfile: `plugins/${host}/dist/${host}/notesoup.js`,
+		bundle: true,
+		platform: "node",
+		format: "esm",
+		target: "node22",
+	});
+}
 
 await build({
 	entryPoints: ["plugins/claude/src/helper.ts"],

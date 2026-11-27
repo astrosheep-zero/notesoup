@@ -152,6 +152,8 @@ test("each plugin resolves only its own host, the core, and the public notes ent
 		["claude", new Set(["typebox"])],
 		["dsh", new Set(["typebox"])],
 		["codex", new Set(["typebox", "@modelcontextprotocol/sdk"])],
+		["antigravity", new Set(["typebox", "@modelcontextprotocol/sdk"])],
+		["mcp", new Set(["typebox", "@modelcontextprotocol/sdk"])],
 	];
 	for (const [plugin, allowed] of plugins) {
 		const entries = sources(join(root, "plugins", plugin));

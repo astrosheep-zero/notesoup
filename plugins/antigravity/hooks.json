@@ -1,0 +1,7 @@
+{
+  "notesoup-boot": {
+    "PreInvocation": [
+      { "type": "command", "command": "node ./dist/antigravity/notesoup.js pre-invocation", "timeout": 30 }
+    ]
+  }
+}

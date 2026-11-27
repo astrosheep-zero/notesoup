@@ -121,6 +121,7 @@ async function startHook(event: "SessionStart" | "SubagentStart", payload: HookP
 		home: notesHome(env),
 		transcriptPath,
 		windowId: native.state.currentWindowId,
+		windowNumber: native.state.currentWindowNumber,
 		...(target.agentType === undefined ? {} : { agentType: target.agentType }),
 		boundAt: new Date().toISOString(),
 	};

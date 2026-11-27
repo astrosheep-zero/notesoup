@@ -4,7 +4,7 @@ import { relative, resolve, sep } from "node:path";
 import ts from "typescript";
 
 const builtins = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
-type Adapter = "pi" | "claude" | "dsh" | "codex";
+type Adapter = "pi" | "claude" | "dsh" | "codex" | "antigravity" | "mcp";
 function packageAdapter(specifier: string): Adapter | undefined {
 	if (/^@(?:earendil-works|mariozechner)\//.test(specifier)) return "pi";
 	if (/^@deepseek-ai\//.test(specifier)) return "dsh";
@@ -55,7 +55,7 @@ export function dependencyViolations(root: string, entries: string[], options: t
 	const local = (file: string) => file.startsWith(sourceRoot + sep) || file.startsWith(pluginRoot + sep);
 	const adapter = (file: string): Adapter | undefined => {
 		const path = display(file);
-		return /^plugins\/(pi|claude|dsh|codex)\//.exec(path)?.[1] as Adapter | undefined
+		return /^plugins\/(pi|claude|dsh|codex|antigravity|mcp)\//.exec(path)?.[1] as Adapter | undefined
 			?? packageAdapter(file.split(sep).join("/").split("/node_modules/").at(-1)!);
 	};
 	const walk = (file: string, chain: string[], fromHistory = false): void => {
@@ -79,7 +79,7 @@ export function dependencyViolations(root: string, entries: string[], options: t
 			const target = realpathSync(resolution.resolvedFileName);
 			const targetOwner = adapter(target);
 			if ((history && target.startsWith(toolsRoot + sep)) ||
-				(targetOwner && targetOwner !== owner) ||
+				(targetOwner && targetOwner !== owner && !(targetOwner === "mcp" && (owner === "codex" || owner === "antigravity"))) ||
 				(owner && target.startsWith(notesRoot + sep) && target !== notesEntry) ||
 				(owner === "dsh" && target.startsWith(resolve(sourceRoot, "dream") + sep)) ||
 				(!owner && target.startsWith(pluginRoot + sep))) {

@@ -141,6 +141,8 @@ export async function readCodexHistory(source: CodexTranscriptSource, readBytes?
 				if (p.subagent_history_start_ordinal != null) item = context(record, `Codex copied subagent inference prefix omitted: child-local history starts at native ordinal ${String(p.subagent_history_start_ordinal)}. Copied model context does not prove original parent event addresses.`);
 				break;
 			case "response_item": {
+				// Native tool catalog updates are inference configuration, not dialogue.
+				if (p.type === "additional_tools") break;
 				item = response(record, facts);
 				if (p.id != null) responseIdsSeen.add(callKey(record, str(p.id, "response item id")));
 				if (item.role === "tool_call" && item.toolCallId) {

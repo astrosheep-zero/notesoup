@@ -15,6 +15,67 @@ const PRESENTATION = `Codex unknown arguments not recorded output nested calls c
 const HISTORY_BASE = '"history_base"';
 export type HistoryPrefilter = (chunks: AsyncIterable<Uint8Array>, codex?: boolean, stopOnHit?: boolean) => Promise<boolean>;
 
+const STREAM_HIGH_WATER_MARK = 256 * 1024;
+
+function isHex(code: number): boolean {
+	return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
+/** Linear-time one-pass `\uXXXX` decoder: skips non-`\u` backslashes and bounds any trailing run to <= 6 chars. */
+function decodeEscapes(source: string, final: boolean): { decoded: string; pending: string } {
+	const len = source.length;
+	let pending = "";
+	let limit = len;
+	if (!final && len > 0) {
+		let end = len;
+		let hexCount = 0;
+		while (end > 0 && hexCount < 3 && isHex(source.charCodeAt(end - 1))) {
+			end--;
+			hexCount++;
+		}
+		if (end >= 2 && source.charCodeAt(end - 1) === 117 && source.charCodeAt(end - 2) === 92) {
+			let slashStart = end - 2;
+			while (slashStart > 0 && source.charCodeAt(slashStart - 1) === 92) slashStart--;
+			pending = `\\u${source.slice(end, len)}`;
+			limit = slashStart;
+		} else if (source.charCodeAt(len - 1) === 92) {
+			let slashStart = len - 1;
+			while (slashStart > 0 && source.charCodeAt(slashStart - 1) === 92) slashStart--;
+			pending = "\\";
+			limit = slashStart;
+		}
+	}
+	if (limit < 6) {
+		return { decoded: limit === len ? source : source.slice(0, limit), pending };
+	}
+	let pos = source.indexOf("\\u");
+	if (pos < 0 || pos >= limit) {
+		return { decoded: limit === len ? source : source.slice(0, limit), pending };
+	}
+	let out = "";
+	let cursor = 0;
+	while (pos >= 0 && pos < limit) {
+		if (
+			pos + 6 <= limit
+			&& isHex(source.charCodeAt(pos + 2))
+			&& isHex(source.charCodeAt(pos + 3))
+			&& isHex(source.charCodeAt(pos + 4))
+			&& isHex(source.charCodeAt(pos + 5))
+		) {
+			let slashStart = pos;
+			while (slashStart > cursor && source.charCodeAt(slashStart - 1) === 92) slashStart--;
+			if (slashStart > cursor) out += source.slice(cursor, slashStart);
+			out += String.fromCharCode(Number.parseInt(source.slice(pos + 2, pos + 6), 16));
+			cursor = pos + 6;
+			pos = source.indexOf("\\u", cursor);
+		} else {
+			pos = source.indexOf("\\u", pos + 2);
+		}
+	}
+	if (cursor < limit) out += source.slice(cursor, limit);
+	return { decoded: out, pending };
+}
+
 /** Compile literal Unicode case matching once, then keep only per-file token bits and a bounded tail. */
 export function createHistoryPrefilter(queries: readonly string[]): HistoryPrefilter {
 	let overlap = HISTORY_BASE.length;
@@ -31,20 +92,17 @@ export function createHistoryPrefilter(queries: readonly string[]): HistoryPrefi
 		const decoder = new StringDecoder("utf8");
 		const seen = alternatives.map((tokens) => tokens.map(() => false));
 		let rawTail = "", normalizedTail = "", pending = "", possible = fallback;
-		// Unlike /\\+u(hex{4})/, this cannot backtrack quadratically over a long invalid run.
-		const escapes = /\\+(?:u([0-9a-fA-F]{0,4}))?/g;
 		const scan = (chunk: string, final = false) => {
-			const raw = rawTail + chunk, source = pending + chunk;
-			const needsNormalization = pending.length > 0 || chunk.includes("\\u") || chunk.endsWith("\\");
-			pending = "";
-			const decoded = needsNormalization ? source.replace(escapes, (match, hex: string | undefined, offset: number) => {
-				if (hex?.length === 4) return String.fromCharCode(Number.parseInt(hex, 16));
-				// Tokens cannot include backslashes: an unresolved run needs only one separator,
-				// plus at most 'u' and three hex digits, even if it spans arbitrarily many chunks.
-				const literal = hex === undefined ? "\\" : `\\u${hex}`;
-				if (!final && offset + match.length === source.length) { pending = literal; return ""; }
-				return literal;
-			}) : chunk;
+			const raw = rawTail + chunk;
+			const needsNormalization = pending.length > 0 || chunk.includes("\\u") || (!final && chunk.endsWith("\\"));
+			let decoded = chunk;
+			if (needsNormalization) {
+				const result = decodeEscapes(pending + chunk, final);
+				decoded = result.decoded;
+				pending = result.pending;
+			} else {
+				pending = "";
+			}
 			const normalized = decoded === chunk && normalizedTail === rawTail ? raw : normalizedTail + decoded;
 			if (codex && raw.includes(HISTORY_BASE)) possible = true;
 			else possible = alternatives.some((tokens, index) => {
@@ -68,13 +126,13 @@ export function createHistoryPrefilter(queries: readonly string[]): HistoryPrefi
 export async function historyFileMayMatch(path: string, prefilter: HistoryPrefilter, codex = false, maxBytes = codex ? CODEX_TRANSCRIPT_MAX_BYTES : Infinity): Promise<boolean> {
 	// Plain Pi/Claude files will be read and validated by the strict decoder on a possible
 	// hit. Don't drain a potentially huge file just to read it from the beginning again.
-	if (!codex) return prefilter(createReadStream(path), false, true);
+	if (!codex) return prefilter(createReadStream(path, { highWaterMark: STREAM_HIGH_WATER_MARK }), false, true);
 	const info = await stat(path);
 	if (!info.isFile() || info.size > maxBytes) throw new Error("Unavailable Codex transcript: read size limit exceeded or not a regular file");
 	// Native Codex compression is zstd; scan through EOF to enforce the decoded size limit.
 	const compressed = path.endsWith(".jsonl.zst");
 	if (compressed && typeof zlib.createZstdDecompress !== "function") throw new Error("Compressed Codex rollouts require Node >=22.15 (createZstdDecompress)");
-	const input = createReadStream(path);
+	const input = createReadStream(path, { highWaterMark: STREAM_HIGH_WATER_MARK });
 	const consume = async (chunks: AsyncIterable<Buffer>) => {
 		let size = 0;
 		async function* bounded() {

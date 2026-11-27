@@ -27,6 +27,8 @@ export type ThreadBinding = Readonly<{
 	transcriptPath: string;
 	/** Native window at bind time; a later MCP call must name this same window. */
 	windowId: string;
+	/** The same native window's monotonic number, used in newer MCP metadata. */
+	windowNumber?: number;
 	agentType?: string;
 	boundAt: string;
 }>;
@@ -38,13 +40,21 @@ export function safeThreadId(value: unknown, field = "threadId"): string {
 	return value;
 }
 
-/** The portable server and the hook must share this root; Codex injects it into both. */
+/** The hook receives the native plugin's data directory directly from Codex. */
 export function pluginDataRoot(env: NodeJS.ProcessEnv = process.env): string {
 	const value = env.PLUGIN_DATA;
 	if (typeof value !== "string" || value.trim() === "" || !isAbsolute(value)) {
 		throw new CodexIdentityError("missing_plugin_data", "PLUGIN_DATA is unavailable. Install notesoup as a Codex plugin (or set PLUGIN_DATA for a standalone test) so hook bindings have one mutable data directory.");
 	}
 	return resolve(value);
+}
+
+/** Native Codex MCP launches don't inject PLUGIN_DATA (0.171.0). The installed
+ * notesoup@notesoup package has a fixed native data path under CODEX_HOME. */
+export function mcpPluginDataRoot(env: NodeJS.ProcessEnv = process.env): string {
+	if (env.PLUGIN_DATA !== undefined) return pluginDataRoot(env);
+	const home = env.CODEX_HOME?.trim() || join(homedir(), ".codex");
+	return resolve(home, "plugins", "data", "notesoup-notesoup");
 }
 
 export function notesHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -95,6 +105,8 @@ export async function readBinding(root: string, threadId: string): Promise<Threa
 	const cwd = required(row.cwd, "cwd");
 	const transcriptPath = required(row.transcriptPath, "transcriptPath");
 	const windowId = required(row.windowId, "windowId");
+	const windowNumber = row.windowNumber;
+	if (windowNumber !== undefined && (typeof windowNumber !== "number" || !Number.isSafeInteger(windowNumber) || windowNumber < 0)) throw new CodexIdentityError("invalid_binding", "Stored notesoup binding has an invalid native window number.");
 	if (!isAbsolute(home) || !isAbsolute(cwd) || !isAbsolute(transcriptPath)) throw new CodexIdentityError("invalid_binding", "The stored notesoup binding contains a non-absolute path.");
 	return {
 		version: 1,
@@ -106,6 +118,7 @@ export async function readBinding(root: string, threadId: string): Promise<Threa
 		home,
 		transcriptPath,
 		windowId,
+		...(windowNumber === undefined ? {} : { windowNumber }),
 		...(typeof row.agentType === "string" && row.agentType.length > 0 ? { agentType: row.agentType } : {}),
 		boundAt: required(row.boundAt, "boundAt"),
 	};

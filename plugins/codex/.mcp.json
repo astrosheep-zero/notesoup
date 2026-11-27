@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "notesoup": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["dist/codex/notesoup.js", "mcp"],
+      "cwd": ".",
+      "env_vars": ["CODEX_HOME", "NOTESOUP_HOME", "NOTESOUP_AGENT"]
+    }
+  }
+}

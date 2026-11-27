@@ -23,7 +23,7 @@
       "import": "./dist/plugins/dsh/engine.js"
     }
   },
-  "description": "Host-neutral notes, history and context-window core, with plugins for Pi, Claude Code, the DeepSeek Harness and Codex.",
+  "description": "Host-neutral notes, history and context-window core, with plugins for Pi, Claude Code, the DeepSeek Harness, Codex and Antigravity.",
   "license": "MIT",
   "keywords": [
     "pi-package",
@@ -48,6 +48,7 @@
   "files": [
     "src",
     "plugins",
+    ".agents/plugins/marketplace.json",
     "dist",
     "docs",
     "LICENSE",

@@ -7,7 +7,9 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import { localHistoryCorpus } from "../src/history/local.js";
-import { cachedSessionRepresentative, historySummaryCacheRoot } from "../src/history/summary-cache.js";
+import { piHistoryFromFile, piHistoryFromJsonl } from "../src/history/pi.js";
+import { offlineClaudeHistoryFromFile, offlineClaudeHistoryFromJsonl } from "../src/history/claude.js";
+import { cachedSessionRepresentative, HISTORY_SUMMARY_CACHE_TTL_MS, historySummaryCacheRoot, pruneHistorySummaryCache } from "../src/history/summary-cache.js";
 import { projectHistory, type HistoryProjection } from "../src/history/history.js";
 import type { HistoryContext, HistoryCorpus } from "../src/history/corpus.js";
 import { historyList, historyRead } from "../src/tools/history.js";
@@ -136,20 +138,47 @@ test("append, equal-size rewrite with restored mtime, and atomic replacement inv
 	assert.equal(reads.length, 5);
 });
 
-test("search, roles, time filters and explicit sessions bypass the summary while empty queries reuse it", async (t) => {
+test("roles, disjoint/contained time windows and empty queries reuse the summary while partial overlaps, overlapping searches and explicit sessions decode strictly", async (t) => {
 	const f = await fixture(t);
 	await f.put(f.piPath, piText("opening", [{ type: "message", id: "a", parentId: "u", timestamp: "2026-10-07T00:00:00Z", message: { role: "assistant", content: "later" } }]));
 	const reads = transcriptReads(t, [f.piPath]);
 	const ctx = f.context();
+	const plain: HistoryContext = {
+		current: () => projection("live"),
+		corpus: {
+			currentHarness: "dsh",
+			sessions: async (harness) => (await f.corpus().sessions(harness)).map(({ loadRepresentative: _r, loadSummary: _s, peekSummary: _p, ...session }) => session),
+		},
+	};
 	await historyList.execute({ session: "pi:*" }, ctx);
 	for (const query of ["", [], ["", ""]]) await historyList.execute({ session: "pi:*", query }, ctx);
 	assert.equal(reads.length, 1);
-	for (const filters of [{ roles: ["assistant"] as ["assistant"] }, { after: AT }, { before: "2026-10-07" }, { query: "later" }, { session: "pi:offline" }]) {
-		const before = reads.length;
+
+	// Cache-satisfied filters: roles-only, strictly contained window, and disjoint windows (overview & query).
+	for (const filters of [
+		{ roles: ["assistant"] as ["assistant"] },
+		{ roles: ["user", "assistant"] as ["user", "assistant"] },
+		{ roles: ["tool"] as ["tool"] },
+		{ after: "2026-10-05", before: "2026-10-08" },
+		{ after: "2026-10-05", roles: ["assistant"] as ["assistant"] },
+		{ before: AT },
+		{ after: "2026-10-07T00:00:00Z" },
+		{ query: "later", before: AT },
+		{ query: "later", after: "2026-10-07T00:00:00Z" },
+	]) {
+		const before: number = reads.length;
+		const params = { session: "pi:*", ...filters };
+		const result = await historyList.execute(params, ctx);
+		assert.equal(reads.length, before, `expected cache hit for ${JSON.stringify(params)}`);
+		assert.deepEqual(result, await historyList.execute(params, plain));
+	}
+
+	// Strict fallback filters: partial time overlaps, overlapping query, and explicit single-session reads.
+	for (const filters of [{ after: AT }, { before: "2026-10-07" }, { query: "later" }, { session: "pi:offline" }]) {
+		const before: number = reads.length;
 		const params = { session: "pi:*", ...filters };
 		const result = await historyList.execute(params, ctx);
 		assert.ok(reads.length > before, JSON.stringify(params));
-		const plain: HistoryContext = { current: () => projection("live"), corpus: { currentHarness: "dsh", sessions: async (harness) => (await f.corpus().sessions(harness)).map(({ loadRepresentative: _cache, ...session }) => session) } };
 		assert.deepEqual(result, await historyList.execute(params, plain));
 	}
 	assert.equal(data(await historyList.execute({ session: "pi:*", after: AT }, ctx)).items.length, 1);
@@ -305,4 +334,59 @@ test("Codex cache fingerprints actual archived compressed ancestors and revalida
 	assert.match(historyList.render(await historyList.execute(params, f.context())), /edited topic/);
 	await fs.unlink(ancestorPath);
 	assert.equal(data(await historyList.execute(params, f.context())).items.length, 0);
+});
+
+test("cold partial-overlap overview reads each transcript once and populates the summary cache", async (t) => {
+	const f = await fixture(t);
+	await f.put(f.piPath, piText("opening", [{ type: "message", id: "a", parentId: "u", timestamp: "2026-10-07T00:00:00Z", message: { role: "assistant", content: "later" } }]));
+	const reads = transcriptReads(t, [f.piPath]);
+	const result = data(await historyList.execute({ session: "pi:*", after: AT }, f.context()));
+	assert.equal(result.items.length, 1);
+	assert.equal(result.items[0]!.content, "later");
+	assert.equal(reads.length, 1, "cold partial overlap must reuse the projection from summary load instead of decoding twice");
+	assert.equal(data(await historyList.execute({ session: "pi:*" }, f.context())).items[0]!.content, "opening");
+	assert.equal(reads.length, 1, "cold partial overlap also populated the summary cache");
+});
+
+test("streaming Pi and Claude file decoders match in-memory JSONL decoding", async (t) => {
+	const f = await fixture(t);
+	const piBody = piText("opening", [
+		{ type: "message", id: "a", parentId: "u", timestamp: "2026-10-07T00:00:00Z", message: { role: "assistant", content: [{ type: "thinking", thinking: "ignored" }, { type: "text", text: "visible" }] } },
+	]) + '{"unterminated":';
+	await f.put(f.piPath, piBody);
+	assert.deepEqual(await piHistoryFromFile(f.piPath, "offline", 100 * 1024 * 1024), piHistoryFromJsonl(piBody, "offline"));
+
+	const claudePath = join(f.roots.claude, "workspace", "offline-claude.jsonl");
+	const claudeBody = jsonl([
+		{ type: "user", uuid: "u1", parentUuid: null, sessionId: "offline-claude", timestamp: AT, message: { role: "user", content: "hello" } },
+		{ type: "assistant", uuid: "a1", parentUuid: "u1", sessionId: "offline-claude", timestamp: "2026-10-07T00:00:00Z", message: { role: "assistant", content: [{ type: "text", text: "world" }] } },
+	]) + '{"partial":';
+	await f.put(claudePath, claudeBody);
+	assert.deepEqual(await offlineClaudeHistoryFromFile(claudePath, "offline-claude", 100 * 1024 * 1024), offlineClaudeHistoryFromJsonl(claudeBody, "offline-claude"));
+});
+
+test("summary cache entries expire after 3 days and pruning removes expired and v1 files", async (t) => {
+	const f = await fixture(t);
+	await f.put(f.piPath, piText("opening"));
+	const reads = transcriptReads(t, [f.piPath]);
+	await historyList.execute({ session: "pi:*" }, f.context());
+	assert.equal(reads.length, 1);
+
+	const [name] = await cacheEntries(f.cacheRoot);
+	const cachePath = join(f.cacheRoot, name!);
+	const expiredTime = new Date(Date.now() - HISTORY_SUMMARY_CACHE_TTL_MS - 60_000);
+	await fs.utimes(cachePath, expiredTime, expiredTime);
+
+	// Expired entry must miss and trigger a strict reload.
+	await historyList.execute({ session: "pi:*" }, f.context());
+	assert.equal(reads.length, 2);
+
+	// Pruning deletes v1 and expired files while preserving fresh v2 entries.
+	const v1Path = join(f.cacheRoot, "legacy-v1.json");
+	const expiredPath = join(f.cacheRoot, "expired-v2.json");
+	await fs.writeFile(v1Path, JSON.stringify({ version: "strict-representative-v1" }));
+	await fs.writeFile(expiredPath, await fs.readFile(cachePath, "utf8"));
+	await fs.utimes(expiredPath, expiredTime, expiredTime);
+	await pruneHistorySummaryCache(f.cacheRoot);
+	assert.deepEqual(await cacheEntries(f.cacheRoot), [name!]);
 });

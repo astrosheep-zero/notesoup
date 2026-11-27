@@ -386,12 +386,25 @@ test("header-only native facts exist before any compaction, but absent facts are
 	await assert.rejects(readCodexHistory(source), /native window identity missing/);
 });
 
+test("producer version is informational; 0.171.0 tool catalog preserves ordinal coordinates", async (t) => {
+	const f = await fixture(t), source = { transcriptPath: f.path, threadId: ROOT };
+	await writeFile(f.path, jsonl([
+		row("session_meta", meta(ROOT, { cli_version: "0.171.0" }), 0),
+		row("response_item", { type: "additional_tools", id: "at_test", role: "developer", tools: [{ type: "namespace", name: "functions", tools: [] }] }, 1),
+		row("response_item", message("user", "live shape"), 2),
+	]));
+	const parsed = await readCodexHistory(source);
+	assert.equal(parsed.cliVersion, "0.171.0");
+	assert.deepEqual(parsed.projection.windows.flatMap((w) => w.items).map((item) => [item.seq, item.text]), [[3, "live shape"]]);
+});
+
 test("committed malformed, unsupported, unsafe and unproved native shapes refuse explicitly", async (t) => {
 	const f = await fixture(t), source = { transcriptPath: f.path, threadId: ROOT };
 	await assert.rejects(readCodexHistory(source), /ENOENT/);
 	const head = row("session_meta", meta(), 0);
 	for (const [rows, expected] of [
-		[[row("session_meta", meta(ROOT, { cli_version: "0.161.0" }), 0)], /Unsupported Codex producer/],
+		[[row("session_meta", meta(ROOT, { cli_version: 171 }), 0)], /session_meta.cli_version/],
+		[[head, row("response_item", { type: "additional_tools", role: "developer", tools: {} }, 1)], /Invalid Codex additional_tools/],
 		[[head, row("future_record", {}, 1)], /Unsupported Codex rollout record/],
 		[[head, row("response_item", { type: "future_item" }, 1)], /Unsupported Codex response/],
 		[[head, row("response_item", message("user", "x"))], /paginated record ordinal/],

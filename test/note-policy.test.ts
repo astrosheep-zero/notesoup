@@ -238,13 +238,16 @@ test("moves resolve absent policy at the new path, preserving explicit false/tru
 
 test("boot uses metadata pins, full bodies, explicit false and visible legacy over-cap omissions", async t => {
 	const { identity, notes, file } = fixture(t);
-	await notes.write("CHEATSHEET", "default rules");
+	const body = "# Default rules\n\n- first rule\n  - nested rule\n\n```ts\n  const value = 1;\n```";
+	await notes.write("CHEATSHEET", body);
 	await notes.write("MAP", "# Unpinned map\nMAP_NOT_INJECTED", { pinned: false });
 	await notes.write("custom", "😀".repeat(5) + "TAIL_IS_HERE", { pinned: true, budget: 4 });
 	await notes.write("nested/MAP", "# Nested map\nNESTED_NOT_INJECTED");
 	await notes.write("roomy", "R".repeat(3000), { pinned: true, budget: 3000 });
 	let rendered = await boot(identity);
-	assert.ok(rendered.indexOf("CHEATSHEET.md\n\n  default rules") < rendered.indexOf("custom.md\n\n"));
+	const pinned = `── CHEATSHEET.md ──\n\n${body}\n\n── end of note ──`;
+	assert.ok(rendered.includes(pinned), "the pinned note retains its exact Markdown indentation");
+	assert.ok(rendered.indexOf(pinned) < rendered.indexOf("── custom.md ──"));
 	assert.ok(rendered.includes("😀".repeat(5) + "TAIL_IS_HERE"));
 	assert.match(rendered, /Warning: note body is 17 Unicode code points, over budget 4/);
 	assert.ok(rendered.includes("R".repeat(3000)));
@@ -335,10 +338,10 @@ test("boot auto-indexes unpinned notes newest first with description, fallback t
 	await notes.update("gone", undefined, { crumpled: true });
 	const rendered = await boot(identity);
 	assert.equal(rendered.includes("recent"), false, "the old recent label is gone");
-	assert.match(rendered, /^notes$/m, "the index follows pinned pages under one subheader");
-	assert.match(rendered, / {2}plain\.md · just now — first line only/);
-	assert.match(rendered, / {2}heading\.md · just now — Heading title/);
-	assert.match(rendered, / {2}described\.md · just now — when to open this/);
+	assert.match(rendered, /^── index ──$/m, "the index follows pinned pages under one subheader");
+	assert.match(rendered, /^plain\.md · just now — first line only$/m);
+	assert.match(rendered, /^heading\.md · just now — Heading title$/m);
+	assert.match(rendered, /^described\.md · just now — when to open this$/m);
 	assert.ok(rendered.indexOf("plain.md ·") < rendered.indexOf("heading.md ·"), "newest unpinned note leads");
 	assert.ok(rendered.indexOf("heading.md ·") < rendered.indexOf("described.md ·"));
 	assert.equal(rendered.includes("hidden.md ·"), false, "pinned pages do not repeat in the index");
@@ -350,8 +353,8 @@ test("boot auto-indexes unpinned notes newest first with description, fallback t
 	await notes.update("CHEATSHEET", undefined, { pinned: false, crumpled: true });
 	await notes.update("hidden", undefined, { crumpled: true });
 	const bare = await boot(identity);
-	assert.equal(/^notes$/m.test(bare), false);
-	assert.match(bare, / {2}plain\.md · just now — first line only/);
+	assert.equal(/^── index ──$/m.test(bare), false);
+	assert.match(bare, /^plain\.md · just now — first line only$/m);
 });
 
 test("boot shelf index enforces entry and character caps with an explicit omission marker", async t => {
@@ -359,7 +362,7 @@ test("boot shelf index enforces entry and character caps with an explicit omissi
 	for (let index = 0; index < 26; index++) await notes.write(`bulk-${index}`, "body", { description: "d" });
 	const entries = await boot(identity);
 	assert.equal(entries.split(" · just now — d").length - 1, 25, "only 25 entries fit");
-	assert.match(entries, / {2}… and 1 more \(use notes_list\)/);
+	assert.match(entries, /^… and 1 more \(use notes_list\)$/m);
 	assert.equal(entries.includes("bulk-0.md ·"), false, "the oldest entry is the one left out");
 
 	const wide = fixture(t);

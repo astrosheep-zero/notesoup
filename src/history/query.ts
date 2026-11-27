@@ -1,8 +1,8 @@
 /** Stable-anchor paging, folding and literal matching. The operation supplies the full-response budget check. */
 import { Type, type Static } from "typebox";
 import { success, type Outcome } from "../result.js";
-import { earliestMatchOffsetChars, prefixFit } from "../text-match.js";
-import { eventDocument, filteredItems, matchesFilter, visibleItem, HistoryFoldedRowSchema, HistoryPageItemSchema, MAX_FOLD_TOOL_NAMES, MAX_FOLD_TOOL_NAME_CHARS, type HistoryEvent, type HistoryFilter, type HistoryFoldedRow, type HistoryPageItem, type HistoryProjection } from "./history.js";
+import { compileSearchQueries, earliestMatchOffsetChars, prefixFit } from "../text-match.js";
+import { eventDocument, eventTimestampMs, filteredItems, matchesFilter, visibleItem, HistoryFoldedRowSchema, HistoryPageItemSchema, MAX_FOLD_TOOL_NAMES, MAX_FOLD_TOOL_NAME_CHARS, type HistoryEvent, type HistoryFilter, type HistoryFoldedRow, type HistoryPageItem, type HistoryProjection, type HistoryRole } from "./history.js";
 
 type Candidate = { event: HistoryEvent; session?: string; matchOffset?: number; preview?: HistoryPageItem; before?: HistoryFoldedRow; neighbors?: { events: HistoryEvent[]; index: number } };
 type PreparedSelection = { candidates: Candidate[]; tail?: HistoryFoldedRow; multi?: boolean; discarded?: boolean; forward?: boolean };
@@ -61,12 +61,13 @@ function foldedRun(events: HistoryEvent[], session?: string): HistoryFoldedRow |
 // Tool/thinking-only envelopes are not dialogue, even with explicit roles.
 const visible = (event: HistoryEvent) => (event.role !== "user" && event.role !== "assistant") || eventDocument(event) !== "";
 
-function* queryHits(projection: HistoryProjection, params: HistorySelection, session?: string): Generator<Candidate> {
+function* queryHits(projection: HistoryProjection, params: HistorySelection, session?: string, compiled?: readonly RegExp[]): Generator<Candidate> {
 	const { query, context } = params;
+	const patterns = compiled ?? compileSearchQueries(query!);
 	const events = filteredItems(projection, context ? {} : params).filter(visible);
 	for (const [index, event] of events.entries()) {
 		if (context && !matchesFilter(event, params)) continue;
-		const matchOffset = earliestMatchOffsetChars(eventDocument(event), query!);
+		const matchOffset = earliestMatchOffsetChars(eventDocument(event), patterns);
 		if (matchOffset >= 0) yield { event, session, matchOffset, neighbors: context ? { events, index } : undefined };
 	}
 }
@@ -108,6 +109,43 @@ export function selectPage(projection: HistoryProjection, params: HistorySelecti
 	return selectPrepared(prepareSelection(projection, params), params, fits, maxChars);
 }
 
+/** Strict single-pass overview summary: default representative, latest per role, and exact time span. */
+export type ProjectionSummary = {
+	event: HistoryEvent | undefined;
+	latestByRole: Partial<Record<HistoryRole, HistoryEvent>>;
+	minCreatedAt: number | null;
+	maxCreatedAt: number | null;
+	hasUntimed: boolean;
+};
+
+export function summarizeProjection(projection: HistoryProjection): ProjectionSummary {
+	const events = filteredItems(projection, {}).filter(visible);
+	let firstUser: HistoryEvent | undefined;
+	let lastAssistant: HistoryEvent | undefined;
+	const latestByRole: Partial<Record<HistoryRole, HistoryEvent>> = {};
+	let minCreatedAt = Infinity;
+	let maxCreatedAt = -Infinity;
+	let hasUntimed = false;
+	for (const event of events) {
+		if (firstUser === undefined && event.role === "user") firstUser = event;
+		if (event.role === "assistant") lastAssistant = event;
+		latestByRole[event.role] = event;
+		const at = eventTimestampMs(event);
+		if (Number.isNaN(at)) hasUntimed = true;
+		else {
+			if (at < minCreatedAt) minCreatedAt = at;
+			if (at > maxCreatedAt) maxCreatedAt = at;
+		}
+	}
+	return {
+		event: firstUser ?? lastAssistant ?? events.at(-1),
+		latestByRole,
+		minCreatedAt: Number.isFinite(minCreatedAt) ? minCreatedAt : null,
+		maxCreatedAt: Number.isFinite(maxCreatedAt) ? maxCreatedAt : null,
+		hasUntimed,
+	};
+}
+
 /** One topic per session, after role/time filtering; empty dialogue envelopes are not visible. */
 export function sessionRepresentative(projection: HistoryProjection, scoped: HistorySelection): HistoryEvent | undefined {
 	const events = filteredItems(projection, scoped).filter(visible);
@@ -121,7 +159,11 @@ function eventTime(timestamp?: string | null): number {
 	const at = Date.parse(timestamp ?? "");
 	return Number.isNaN(at) ? -Infinity : at;
 }
-const compareCorpus = (a: Candidate, b: Candidate) => eventTime(a.event.createdAt) - eventTime(b.event.createdAt) || a.session!.localeCompare(b.session!) || a.event.seq - b.event.seq;
+function candidateTime(event: HistoryEvent): number {
+	const at = eventTimestampMs(event);
+	return Number.isNaN(at) ? -Infinity : at;
+}
+const compareCorpus = (a: Candidate, b: Candidate) => candidateTime(a.event) - candidateTime(b.event) || a.session!.localeCompare(b.session!) || a.event.seq - b.event.seq;
 
 /** Fill the remaining budget nearest first. Shared session/seq keys merge overlapping windows. */
 function addContext(page: HistoryPage, hits: Candidate[], radius: number, fits: (page: HistoryPage) => boolean, maxChars: number): void {
@@ -153,9 +195,11 @@ function addContext(page: HistoryPage, hits: Candidate[], radius: number, fits: 
 export class CorpusCollector {
 	private readonly candidates: Candidate[] = [];
 	private readonly limit: number;
+	private readonly compiledQuery?: readonly RegExp[];
 	private discarded = false;
 	constructor(private readonly scoped: HistorySelection) {
 		this.limit = Math.min(500, Math.max(1, scoped.limit ?? 20));
+		if (scoped.query?.length) this.compiledQuery = compileSearchQueries(scoped.query);
 	}
 
 	private admit(candidate: Candidate): void {
@@ -190,7 +234,7 @@ export class CorpusCollector {
 	/** Returns whether this session contributes an overview representative. */
 	add(session: string, projection: HistoryProjection): boolean {
 		if (this.scoped.query === undefined) return this.addRepresentative(session, sessionRepresentative(projection, this.scoped));
-		for (const hit of queryHits(projection, this.scoped, session)) this.admit(hit);
+		for (const hit of queryHits(projection, this.scoped, session, this.compiledQuery)) this.admit(hit);
 		return true;
 	}
 
@@ -203,24 +247,32 @@ function selectPrepared(prepared: PreparedSelection, scoped: HistorySelection, f
 	const { candidates } = prepared;
 	// Grow a contiguous interval from the requested end; even a byte-limited newest page stays ascending.
 	const newest = scoped.after === undefined;
-	let start = newest ? candidates.length : 0;
-	let end = start;
 	const limit = Math.max(1, scoped.limit ?? 20);
-	for (let count = 0; count < limit && (newest ? start > 0 : end < candidates.length); count++) {
-		const nextStart = newest ? start - 1 : start;
-		const nextEnd = newest ? end : end + 1;
-		if (fits(pageData(prepared, nextStart, nextEnd, maxChars))) {
-			start = nextStart;
-			end = nextEnd;
-			continue;
+	const maxCount = Math.min(limit, candidates.length);
+	const bounds = (count: number): [number, number] => newest ? [candidates.length - count, candidates.length] : [0, count];
+	let [start, end] = bounds(0);
+	if (maxCount > 0) {
+		const [fullStart, fullEnd] = bounds(maxCount);
+		if (fits(pageData(prepared, fullStart, fullEnd, maxChars))) {
+			start = fullStart;
+			end = fullEnd;
+		} else {
+			let low = 0, high = maxCount - 1;
+			while (low < high) {
+				const mid = Math.ceil((low + high) / 2);
+				const [s, e] = bounds(mid);
+				if (fits(pageData(prepared, s, e, maxChars))) low = mid;
+				else high = mid - 1;
+			}
+			if (low > 0) {
+				[start, end] = bounds(low);
+			} else {
+				[start, end] = bounds(1);
+				const candidate = candidates[start]!;
+				if (!candidate.preview) pageData(prepared, start, end, maxChars);
+				candidate.preview = truncateHistoryItem(candidate.preview!, (preview) => fits(pageData(prepared, start, end, maxChars, preview)));
+			}
 		}
-		if (start === end) {
-			start = nextStart;
-			end = nextEnd;
-			const candidate = candidates[start]!;
-			candidate.preview = truncateHistoryItem(candidate.preview!, (preview) => fits(pageData(prepared, start, end, maxChars, preview)));
-		}
-		break;
 	}
 	const page = pageData(prepared, start, end, maxChars);
 	if (!fits(page)) return { ok: false, pageTooLarge: { count: page.items.length, multi: prepared.multi === true } };

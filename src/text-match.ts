@@ -30,17 +30,59 @@ export function prefixFit(text: string, fits: (content: string) => boolean): str
 	return chars.slice(0, low).join("");
 }
 
+/** Compile literal Unicode case-insensitive patterns once per search operation. */
+export function compileSearchQueries(queries: readonly string[]): RegExp[] {
+	return queries.map((query) => new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu"));
+}
+
+/** Count Unicode code points in `text.slice(0, utf16End)` without allocating an array. */
+export function codePointCount(text: string, utf16End = text.length): number {
+	let count = utf16End;
+	for (let i = 0; i < utf16End - 1; i++) {
+		const code = text.charCodeAt(i);
+		if (code >= 0xd800 && code <= 0xdbff) {
+			const next = text.charCodeAt(i + 1);
+			if (next >= 0xdc00 && next <= 0xdfff) {
+				count--;
+				i++;
+			}
+		}
+	}
+	return count;
+}
+
+/** Slice `[start, start + limit)` code points without splitting the entire string into an array. */
+export function sliceCodePoints(text: string, start: number, limit: number): { text: string; truncated: boolean } {
+	const len = text.length;
+	let utf16Start = 0;
+	let cp = 0;
+	while (cp < start && utf16Start < len) {
+		const code = text.charCodeAt(utf16Start);
+		utf16Start += code >= 0xd800 && code <= 0xdbff && utf16Start + 1 < len && text.charCodeAt(utf16Start + 1) >= 0xdc00 && text.charCodeAt(utf16Start + 1) <= 0xdfff ? 2 : 1;
+		cp++;
+	}
+	let utf16End = utf16Start;
+	let taken = 0;
+	while (taken < limit && utf16End < len) {
+		const code = text.charCodeAt(utf16End);
+		utf16End += code >= 0xd800 && code <= 0xdbff && utf16End + 1 < len && text.charCodeAt(utf16End + 1) >= 0xdc00 && text.charCodeAt(utf16End + 1) <= 0xdfff ? 2 : 1;
+		taken++;
+	}
+	const truncated = start > 0 || utf16End < len;
+	return { text: truncated ? text.slice(utf16Start, utf16End) : text, truncated };
+}
+
 /**
  * Code-point offset of the earliest case-insensitive literal match, or -1 when
  * none occurs. Match against the original text so Unicode casing cannot shift offsets.
  */
-export function earliestMatchOffsetChars(text: string, queries: string[]): number {
+export function earliestMatchOffsetChars(text: string, queries: readonly (string | RegExp)[]): number {
 	let earliest = -1;
 	for (const query of queries) {
-		const literal = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-		const index = new RegExp(literal, "iu").exec(text)?.index ?? -1;
+		const pattern = typeof query === "string" ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu") : query;
+		const index = pattern.exec(text)?.index ?? -1;
 		if (index < 0) continue;
 		if (earliest < 0 || index < earliest) earliest = index;
 	}
-	return earliest < 0 ? -1 : Array.from(text.slice(0, earliest)).length;
+	return earliest < 0 ? -1 : codePointCount(text, earliest);
 }

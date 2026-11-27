@@ -44,12 +44,7 @@ function summaryOf(row: NoteRow): string | undefined {
 function indexLine(row: NoteRow, openedAt: number): string {
 	const locator = `${row.address} · ${relativeTime(row.meta.updatedAt, openedAt)}`;
 	const summary = summaryOf(row);
-	return summary === undefined ? `  ${locator}` : `  ${locator} — ${summary}`;
-}
-
-/** Two spaces of indent say "shelved content" without any furniture. */
-function indent(text: string): string {
-	return text.split("\n").map((line) => (line.length > 0 ? `  ${line}` : line)).join("\n");
+	return summary === undefined ? locator : `${locator} — ${summary}`;
 }
 
 /** An underlined header is the classical plain-text document heading: no renderer required. */
@@ -70,7 +65,7 @@ function notesIndex(snapshot: NotesSnapshot, tools: BootToolNames, agentName: st
 	const shelves: string[] = [];
 	for (const namespace of namespaces) {
 		if (snapshot.unavailable.some((failed) => failed.scope === namespace.scope)) {
-			shelves.push(section(namespace.label, indent(`This drawer wouldn't open. Try \`${tools.notesList}\` again.`)));
+			shelves.push(section(namespace.label, `This drawer wouldn't open. Try \`${tools.notesList}\` again.`));
 			continue;
 		}
 		const rows = (snapshot.namespaces.get(namespace.scope) ?? []).filter((row) => row.meta.crumpledAt === undefined);
@@ -91,14 +86,14 @@ function notesIndex(snapshot: NotesSnapshot, tools: BootToolNames, agentName: st
 			usedChars = nextChars;
 		}
 		const omitted = unpinned.length - index.length;
-		if (omitted > 0) index.push(`  … and ${omitted} more (use ${tools.notesList})`);
+		if (omitted > 0) index.push(`… and ${omitted} more (use ${tools.notesList})`);
 		if (pinned.length === 0 && index.length === 0) continue;
 		const parts = pinned.map(row => {
 			const warnings = noteBudgetWarnings(row.body, effectiveNotePolicy(row.meta, row.path));
-			return `${row.address}\n\n${indent([...warnings, row.body].join("\n"))}`;
+			return [`── ${row.address} ──`, ...(warnings.length > 0 ? [warnings.join("\n")] : []), row.body, "── end of note ──"].join("\n\n");
 		});
-		if (pins.length > MAX_PINNED_NOTES) parts.push(indent(`Warning: only ${MAX_PINNED_NOTES} pinned notes per notebook are injected; omitted pins: ${pins.slice(MAX_PINNED_NOTES).map(row => row.address).join(", ")}. Unpin some notes or read the omitted pages with ${tools.notes}.`));
-		if (index.length > 0) parts.push(pinned.length > 0 ? `notes\n\n${index.join("\n")}` : index.join("\n"));
+		if (pins.length > MAX_PINNED_NOTES) parts.push(`Warning: only ${MAX_PINNED_NOTES} pinned notes per notebook are injected; omitted pins: ${pins.slice(MAX_PINNED_NOTES).map(row => row.address).join(", ")}. Unpin some notes or read the omitted pages with ${tools.notes}.`);
+		if (index.length > 0) parts.push(pinned.length > 0 ? `── index ──\n\n${index.join("\n")}` : index.join("\n"));
 		shelves.push(section(namespace.label, parts.join("\n\n")));
 	}
 

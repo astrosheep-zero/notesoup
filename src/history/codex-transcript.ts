@@ -1,4 +1,4 @@
-/** Read-only local rollout decoder for official Codex 0.160.1 (d27764b82f71).
+/** Read-only local rollout decoder, validated by supported wire shapes rather than producer version.
  * Wire owners: history/src/{lib,rollout_payload}.rs, rollout/src/ordinal.rs,
  * thread-store/src/local/rollout_lineage.rs. Not an app-server history client.
  * Native .jsonl.zst reads require Node >=22.15 (node:zlib zstdDecompressSync).
@@ -41,7 +41,7 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const UUID_RE = new RegExp(`^${UUID}$`);
 const FILE_RE = new RegExp(`^rollout-\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-(${UUID})(?:_(${UUID}))?\\.jsonl(?:\\.zst)?$`);
 const RECORD_TYPES = new Set(["session_meta", "response_item", "compacted", "turn_context", "event_msg", "token_usage_record", "world_state", "retained_context", "security_risk_score", "inter_agent_communication", "inter_agent_communication_metadata", "realtime_item"]);
-const RESPONSE_TYPES = new Set(["message", "agent_message", "reasoning", "local_shell_call", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "tool_search_call", "tool_search_output", "web_search_call", "image_generation_call", "compaction", "compaction_summary", "configuration_update", "context_compaction"]);
+const RESPONSE_TYPES = new Set(["message", "agent_message", "reasoning", "local_shell_call", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "tool_search_call", "tool_search_output", "web_search_call", "image_generation_call", "compaction", "compaction_summary", "configuration_update", "context_compaction", "additional_tools"]);
 // Explicit resource limits, not guessed sequence offsets or partial successful history.
 export const CODEX_TRANSCRIPT_MAX_BYTES = 128 * 1024 * 1024;
 const MAX_SEGMENTS = 64, MAX_DIRECTORY_ENTRIES = 100_000;
@@ -54,8 +54,10 @@ export function nativeString(value: unknown, field: string): string {
 	return value;
 }
 function responseShape(value: unknown): void {
-	const type = nativeString(nativeObject(value, "response_item").type, "response_item.type");
+	const payload = nativeObject(value, "response_item");
+	const type = nativeString(payload.type, "response_item.type");
 	if (!RESPONSE_TYPES.has(type)) throw new Error(`Unsupported Codex response item: ${type}`);
+	if (type === "additional_tools" && (payload.role !== "developer" || !Array.isArray(payload.tools))) throw new Error("Invalid Codex additional_tools catalog");
 }
 function id(value: unknown, field: string): string {
 	const result = nativeString(value, field);
@@ -77,7 +79,7 @@ function initialWindow(meta: NativeObject): string | undefined {
 function checkMeta(meta: NativeObject): void {
 	id(meta.id, "session_meta.id");
 	if (meta.session_id != null) id(meta.session_id, "session_meta.session_id");
-	if (meta.cli_version !== "0.160.1") throw new Error(`Unsupported Codex producer ${String(meta.cli_version)}; this decoder supports official 0.160.1 only`);
+	nativeString(meta.cli_version, "session_meta.cli_version");
 	nativeString(meta.cwd, "session_meta.cwd");
 	if (meta.history_mode !== undefined && meta.history_mode !== "legacy" && meta.history_mode !== "paginated") throw new Error(`Unsupported Codex history_mode: ${String(meta.history_mode)}`);
 	for (const field of ["forked_from_id", "parent_thread_id"]) if (meta[field] != null) id(meta[field], field);

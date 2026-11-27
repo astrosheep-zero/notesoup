@@ -106,11 +106,13 @@ async function call(client: Client, params: Parameters<Client["callTool"]>[0]): 
 	return await client.callTool(params) as unknown as LooseResult;
 }
 
-async function connect(t: TestContext, data: string, cli = CLI, notes?: string): Promise<Client> {
+async function connect(t: TestContext, data: string | undefined, cli = CLI, notes?: string, codexHome?: string): Promise<Client> {
+	const env: Record<string, string> = { ...process.env as Record<string, string>, ...(notes === undefined ? {} : { NOTESOUP_HOME: notes }), ...(codexHome === undefined ? {} : { CODEX_HOME: codexHome }) };
+	if (data === undefined) delete env.PLUGIN_DATA; else env.PLUGIN_DATA = data;
 	const transport = new StdioClientTransport({
 		command: process.execPath,
 		args: [cli, "mcp"],
-		env: { ...process.env as Record<string, string>, PLUGIN_DATA: data, ...(notes === undefined ? {} : { NOTESOUP_HOME: notes }) },
+		env,
 		stderr: "pipe",
 	});
 	const client = new Client({ name: "notesoup-test", version: "1.0.0" }, { capabilities: {} });
@@ -131,16 +133,18 @@ function errorCode(result: LooseResult): string | undefined {
 
 /* ---------------------------------------------------------------- manifests */
 
-test("portable manifests name the Agent Plugins schema and the bundled stdio helper", () => {
-	const plugin = JSON.parse(readFileSync(join(REPO, "plugins/codex/plugin.json"), "utf8"));
-	assert.equal(plugin.$schema, "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json");
+test("native Codex manifest discovers hooks and the bundled stdio helper", () => {
+	const plugin = JSON.parse(readFileSync(join(REPO, "plugins/codex/.codex-plugin/plugin.json"), "utf8"));
 	assert.equal(plugin.name, "notesoup");
-	const mcp = JSON.parse(readFileSync(join(REPO, "plugins/codex/mcp.json"), "utf8"));
-	assert.equal(mcp.$schema, "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json");
+	assert.equal(plugin.hooks, "./hooks/hooks.json");
+	assert.equal(plugin.mcpServers, "./.mcp.json");
+	const mcp = JSON.parse(readFileSync(join(REPO, "plugins/codex/.mcp.json"), "utf8"));
 	const server = mcp.mcpServers.notesoup;
 	assert.equal(server.type, "stdio");
 	assert.equal(server.command, "node");
-	assert.deepEqual(server.args, ["${PLUGIN_ROOT}/dist/codex/notesoup.js", "mcp"]);
+	assert.deepEqual(server.args, ["dist/codex/notesoup.js", "mcp"]);
+	assert.equal(server.cwd, ".");
+	assert.ok(server.env_vars.includes("CODEX_HOME"));
 	const hooks = JSON.parse(readFileSync(join(REPO, "plugins/codex/hooks/hooks.json"), "utf8")).hooks;
 	for (const event of ["SessionStart", "SubagentStart"]) {
 		const handler = hooks[event][0].hooks[0];
@@ -155,8 +159,8 @@ test("portable manifests name the Agent Plugins schema and the bundled stdio hel
 	const source = marketplace.plugins[0].source;
 	assert.equal(source.source, "local");
 	const root = resolve(REPO, source.path);
-	assert.equal(JSON.parse(readFileSync(join(root, "plugin.json"), "utf8")).name, "notesoup");
-	assert.ok(existsSync(join(root, "mcp.json")));
+	assert.equal(JSON.parse(readFileSync(join(root, ".codex-plugin/plugin.json"), "utf8")).name, "notesoup");
+	assert.ok(existsSync(join(root, ".mcp.json")));
 });
 
 test("a copied plugin without src or node_modules still initializes and lists all operations", async (t) => {
@@ -278,13 +282,28 @@ test("refusals precede reads and writes: unknown thread, stale root, bad model, 
 	assert.match(textOf(badParams), /address/);
 });
 
+test("native child hook and MCP launcher share the data directory and numbered window identity", async (t) => {
+	const f = await fixture(t, CHILD);
+	const data = join(f.home, "plugins", "data", "notesoup-notesoup");
+	await writeFile(f.transcript, jsonl([row("session_meta", sessionMeta(CHILD, { cli_version: "0.171.0", parent_thread_id: ROOT })), row("response_item", message("user", "child task"))]));
+	const output = JSON.parse(await runHook("SubagentStart", startPayload(f, { agent_id: CHILD, agent_type: "worker", hook_event_name: "SubagentStart" }), { ...process.env, PLUGIN_DATA: data, NOTESOUP_HOME: f.home }));
+	assert.match(output.hookSpecificOutput.additionalContext, /Agent name: worker/);
+	const client = await connect(t, undefined, CLI, f.home, f.home);
+	const meta = metaFor(CHILD, ROOT, "gpt-5.4", `${CHILD}:0`);
+	const result = await call(client, { name: "history_list", arguments: {}, _meta: meta });
+	assert.equal(result.isError, undefined, textOf(result));
+	assert.match(textOf(result), /child task/);
+	const stale = await call(client, { name: "notes_list", arguments: {}, _meta: { ...meta, windowId: `${ROOT}:0` } });
+	assert.equal(errorCode(stale), "stale_thread_binding");
+});
+
 test("notes refuse stale native windows before any read or write side effect", async (t) => {
 	const f = await fixture(t);
 	await writeFile(f.transcript, jsonl([row("session_meta", sessionMeta()), row("response_item", message("user", "before"))]));
 	const env = { ...process.env, PLUGIN_DATA: f.data, NOTESOUP_HOME: f.home } as NodeJS.ProcessEnv;
 	await runHook("SessionStart", startPayload(f), env);
 	const client = await connect(t, f.data, CLI, f.home);
-	const meta = metaFor(ROOT, ROOT, "gpt-5.1-codex", W0);
+	const meta = metaFor(ROOT, ROOT, "gpt-5.1-codex", `${ROOT}:0`);
 	const first = await call(client, { name: "notes_write", arguments: { address: "before.md", content: "kept" }, _meta: meta });
 	assert.equal(first.isError, undefined);
 	assert.ok(existsSync(join(f.home, "pi", "session", ROOT, "before.md")));
@@ -442,7 +461,7 @@ test("missing native facts or plugin data produce an actionable warning, never a
 	const env = { ...process.env, PLUGIN_DATA: f.data, NOTESOUP_HOME: f.home } as NodeJS.ProcessEnv;
 	const warning = JSON.parse(await runHook("SessionStart", startPayload(f), env)) as { systemMessage?: string };
 	assert.match(warning.systemMessage ?? "", /no boot injected/);
-	assert.match(warning.systemMessage ?? "", /0\.160\.1/);
+	assert.match(warning.systemMessage ?? "", /supported native transcript shape/);
 	const noData = JSON.parse(await runHook("SessionStart", startPayload(f), { ...process.env, NOTESOUP_HOME: f.home })) as { systemMessage?: string };
 	assert.match(noData.systemMessage ?? "", /PLUGIN_DATA/);
 	await writeFile(f.transcript, "not json\n");

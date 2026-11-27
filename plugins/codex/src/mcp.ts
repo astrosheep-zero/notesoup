@@ -1,58 +1,16 @@
-/** The portable stdio MCP server: shared notes/history operations over host-owned tool names. */
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
-import { Check } from "typebox/value";
-import { paramProblem } from "../../../src/tools/schema.js";
-import type { TSchema } from "typebox";
-import { notesList, notesRead, notesUpdate, notesWrite } from "../../../src/tools/notes.js";
+/** Codex alone owns its hook bindings, window validation and native history. */
+import { bindOperation, createNoteTools } from "../../mcp/operations.js";
+import { createToolServer, runToolServer } from "../../mcp/server.js";
+import type { Meta } from "../../mcp/server.js";
+import type { HistoryContext } from "../../../src/history/corpus.js";
 import { historyList, historyRead } from "../../../src/tools/history.js";
-import type { Outcome } from "../../../src/result.js";
-import { wireResult, type Operation } from "../../../src/tools/result.js";
-import { CodexIdentityError, notesIdentityFor, pluginDataRoot, readBinding, rootSessionIdOf, safeThreadId, turnModel, type ThreadBinding } from "./identity.js";
+import { CodexIdentityError, notesIdentityFor, mcpPluginDataRoot, readBinding, rootSessionIdOf, safeThreadId, turnModel, type ThreadBinding } from "./identity.js";
 import { readCodexHistory } from "../../../src/history/codex.js";
 import { localHistoryCorpus } from "../../../src/history/local.js";
 import { readStartState } from "./state.js";
 import { notesToolContext } from "../../../src/tools/notes-context.js";
 
-type Bound = {
-	readonly operation: Operation<TSchema, unknown, readonly unknown[]>;
-	readonly history: boolean;
-};
-
-const OPERATIONS: Record<string, Bound> = {
-	notes_write: { operation: notesWrite as unknown as Bound["operation"], history: false },
-	notes_update: { operation: notesUpdate as unknown as Bound["operation"], history: false },
-	notes_read: { operation: notesRead as unknown as Bound["operation"], history: false },
-	notes_list: { operation: notesList as unknown as Bound["operation"], history: false },
-	history_list: { operation: historyList as unknown as Bound["operation"], history: true },
-	history_read: { operation: historyRead as unknown as Bound["operation"], history: true },
-};
-
-function shellFree(reason: unknown): string {
-	const value = reason instanceof Error ? reason.message : String(reason);
-	return value.replace(/[\r\n]+/g, " ").slice(0, 500);
-}
-
-function failure(code: string, message: string): CallToolResult {
-	return {
-		content: [{ type: "text", text: `error: ${code}: ${message}` }],
-		structuredContent: { error: message, code },
-		isError: true,
-	};
-}
-
-function successFor(bound: Bound, outcome: Outcome<unknown>): CallToolResult {
-	const wire = wireResult(outcome);
-	return {
-		content: [{ type: "text", text: bound.operation.render(outcome) }],
-		structuredContent: wire as Record<string, unknown>,
-		// A refusal stays a tool-level error so the model does not mistake it for data.
-		...(outcome.ok ? {} : { isError: true }),
-	};
-}
-
-type NativeFacts = { threadId: string; rootSessionId: string; currentWindowId?: string };
+type NativeFacts = { threadId: string; rootSessionId: string; currentWindowId?: string; currentWindowNumber?: number };
 
 /** MCP metadata is the caller's claim; it must agree with the hook binding before any read. */
 function metaFacts(meta: Record<string, unknown>, binding: ThreadBinding): { rootSessionId: string } {
@@ -62,13 +20,14 @@ function metaFacts(meta: Record<string, unknown>, binding: ThreadBinding): { roo
 	}
 	const windowId = typeof meta.windowId === "string" && meta.windowId !== "" ? meta.windowId : undefined;
 	if (windowId === undefined) throw new CodexIdentityError("missing_window", "Codex did not supply the current native window in MCP metadata; refusing to use a possibly stale binding.");
-	if (binding.windowId !== windowId) throw new CodexIdentityError("stale_thread_binding", "This thread's hook binding belongs to a different native window. Resume or compact once so the SessionStart hook rebinds it; notesoup will not read or write through stale identity.");
+	const numberedId = binding.windowNumber === undefined ? undefined : `${binding.threadId}:${binding.windowNumber}`;
+	if (binding.windowId !== windowId && numberedId !== windowId) throw new CodexIdentityError("stale_thread_binding", "This thread's hook binding belongs to a different native window. Resume or compact once so the SessionStart hook rebinds it; notesoup will not read or write through stale identity.");
 	return { rootSessionId };
 }
 
 async function identityFor(meta: Record<string, unknown>, env: NodeJS.ProcessEnv): Promise<{ binding: ThreadBinding; rootSessionId: string; model: string }> {
 	const threadId = safeThreadId(meta.threadId, "MCP threadId");
-	const binding = await readBinding(pluginDataRoot(env), threadId);
+	const binding = await readBinding(mcpPluginDataRoot(env), threadId);
 	const { rootSessionId } = metaFacts(meta, binding);
 	return { binding, rootSessionId, model: turnModel(meta) };
 }
@@ -80,7 +39,7 @@ function verifyNativeFacts(binding: ThreadBinding, rootSessionId: string, native
 		throw new CodexIdentityError("stale_native_state", "The native transcript no longer matches this thread's root session; refusing to read or write mixed or stale identity.");
 	}
 	if (native.currentWindowId === undefined) throw new CodexIdentityError("missing_window", "The native transcript has no materialized current window; refusing to guess one.");
-	if (native.currentWindowId !== binding.windowId) {
+	if (native.currentWindowId !== binding.windowId || (binding.windowNumber !== undefined && native.currentWindowNumber !== binding.windowNumber)) {
 		throw new CodexIdentityError("stale_native_state", "The native transcript advanced to a different window. Resume or compact once so the SessionStart hook rebinds it; notesoup will not read or write through stale identity.");
 	}
 }
@@ -94,6 +53,7 @@ function sameBinding(left: ThreadBinding, right: ThreadBinding): boolean {
 		&& left.home === right.home
 		&& left.transcriptPath === right.transcriptPath
 		&& left.windowId === right.windowId
+		&& left.windowNumber === right.windowNumber
 		&& left.agentType === right.agentType;
 }
 
@@ -104,7 +64,7 @@ async function readNative(binding: ThreadBinding, rootSessionId: string, history
 	verifyNativeFacts(binding, rootSessionId, native);
 	// Native reads are asynchronous: a hook may have rebound this thread while we were
 	// reading. Compare again before trusting either the cached binding or a mutation.
-	const reread = await readBinding(pluginDataRoot(env), binding.threadId);
+	const reread = await readBinding(mcpPluginDataRoot(env), binding.threadId);
 	if (!sameBinding(binding, reread)) {
 		throw new CodexIdentityError("stale_thread_binding", "This thread's hook binding changed while notesoup was reading native facts; retry once the new native window is settled.");
 	}
@@ -114,51 +74,21 @@ async function readNative(binding: ThreadBinding, rootSessionId: string, history
 	return native;
 }
 
-export async function callTool(name: string, args: unknown, meta: Record<string, unknown>, env: NodeJS.ProcessEnv = process.env): Promise<CallToolResult> {
-	const bound = Object.hasOwn(OPERATIONS, name) ? OPERATIONS[name]! : undefined;
-	if (bound === undefined) return failure("unknown_tool", `No notesoup operation named ${JSON.stringify(name)}.`);
-	const params = args ?? {};
-	if (!Check(bound.operation.parameters, params)) return failure("invalid_params", `invalid ${name} parameters: ${paramProblem(bound.operation.parameters, params)}`);
-	try {
+function toolSet(env: NodeJS.ProcessEnv) {
+	const notes = async (meta: Meta) => {
 		const { binding, rootSessionId, model } = await identityFor(meta, env);
-		const targetedHistory = bound.history && (params as { session?: string }).session !== undefined;
-		const native = await readNative(binding, rootSessionId, bound.history && !targetedHistory, meta, env);
-		if (!bound.history) {
-			const outcome = await bound.operation.execute(params, notesToolContext(notesIdentityFor(binding, model), binding.cwd)) as Outcome<unknown>;
-			return successFor(bound, outcome);
-		}
+		await readNative(binding, rootSessionId, false, meta, env);
+		return notesToolContext(notesIdentityFor(binding, model), binding.cwd);
+	};
+	const history = async (meta: Meta, params: Record<string, unknown>): Promise<HistoryContext> => {
+		const { binding, rootSessionId } = await identityFor(meta, env);
 		const current = async () => (await readNative(binding, rootSessionId, true, meta, env) as Awaited<ReturnType<typeof readCodexHistory>>).projection;
-		const context = targetedHistory ? { current, corpus: localHistoryCorpus({ env, current: { harness: "codex", id: binding.threadId, load: async () => ({ projection: await current() }) } }) } : (native as Awaited<ReturnType<typeof readCodexHistory>>).projection;
-		const outcome = await bound.operation.execute(params, context) as Outcome<unknown>;
-		return successFor(bound, outcome);
-	} catch (error) {
-		if (error instanceof CodexIdentityError) return failure(error.code, error.message);
-		return failure("codex_error", shellFree(error));
-	}
+		if (params.session === undefined) return current();
+		await readNative(binding, rootSessionId, false, meta, env);
+		return { current, corpus: localHistoryCorpus({ env, current: { harness: "codex", id: binding.threadId, load: async () => ({ projection: await current() }) } }) };
+	};
+	return { name: "notesoup", ...createNoteTools(notes, [bindOperation(historyList, history), bindOperation(historyRead, history)], "codex_error") };
 }
 
-export function tools(): Tool[] {
-	return Object.entries(OPERATIONS).map(([name, bound]) => ({
-		name,
-		description: bound.operation.description,
-		inputSchema: JSON.parse(JSON.stringify(bound.operation.parameters)) as Tool["inputSchema"],
-		// Every shared success and refusal is an object; the union stays the same
-		// logical schema, wrapped in the object shape the MCP tool schema requires.
-		outputSchema: { type: "object", ...JSON.parse(JSON.stringify(bound.operation.outputSchema)) } as NonNullable<Tool["outputSchema"]>,
-	}));
-}
-
-export function createServer(env: NodeJS.ProcessEnv = process.env): Server {
-	const server = new Server({ name: "notesoup", version: "1.0.0" }, { capabilities: { tools: {} } });
-	server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: tools() }));
-	server.setRequestHandler(CallToolRequestSchema, async (request) => {
-		const meta = (request.params._meta ?? {}) as Record<string, unknown>;
-		return await callTool(request.params.name, request.params.arguments, meta, env);
-	});
-	return server;
-}
-
-export async function runMcp(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-	const server = createServer(env);
-	await server.connect(new StdioServerTransport());
-}
+export const createServer = (env: NodeJS.ProcessEnv = process.env) => createToolServer(toolSet(env));
+export const runMcp = (env: NodeJS.ProcessEnv = process.env) => runToolServer(toolSet(env));

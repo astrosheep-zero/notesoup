@@ -1,5 +1,10 @@
 /** Pi's persisted entry/message wire format, independent of the Pi SDK. */
+import { createReadStream } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { StringDecoder } from "node:string_decoder";
 import { contentText, projectHistory, type DecodedHistoryItem, type DecodedHistoryWindow, type HistoryProjection, type RecordedNestedCalls, type ToolCallStatus } from "./history.js";
+
+const STREAM_FILE_BYTES = 64 * 1024 * 1024;
 
 type ToolCall = { type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> };
 /** Structural views also accept native SDK values without converting or allocating seqs twice. */
@@ -154,46 +159,119 @@ export function piHistoryFromEntries(sessionId: string, entries: readonly PiHist
 	return projectHistory(rawWindows, highestSeq, branchSeqs);
 }
 
+function slimMessage(message: Message): Message {
+	let content: unknown = message.content;
+	if (Array.isArray(content)) {
+		content = content.filter((part) => (typeof part === "object" && part !== null && ((part as { type?: unknown }).type === "text" || (part as { type?: unknown }).type === "toolCall")));
+	}
+	return {
+		role: message.role,
+		...(content === undefined ? {} : { content }),
+		...(message.output === undefined ? {} : { output: message.output }),
+		...(message.summary === undefined ? {} : { summary: message.summary }),
+		...(message.command === undefined ? {} : { command: message.command }),
+		...(message.cancelled === undefined ? {} : { cancelled: message.cancelled }),
+		...(message.exitCode === undefined ? {} : { exitCode: message.exitCode }),
+		...(message.truncated === undefined ? {} : { truncated: message.truncated }),
+		...(message.fullOutputPath === undefined ? {} : { fullOutputPath: message.fullOutputPath }),
+		...(message.toolName === undefined ? {} : { toolName: message.toolName }),
+		...(message.toolCallId === undefined ? {} : { toolCallId: message.toolCallId }),
+		...(message.isError === undefined ? {} : { isError: message.isError }),
+		...(message.nestedCalls === undefined ? {} : { nestedCalls: message.nestedCalls }),
+	};
+}
+
+function slimEntry(row: PiHistoryEntry): PiHistoryEntry {
+	return {
+		type: row.type,
+		id: row.id,
+		parentId: row.parentId,
+		...(row.timestamp === undefined ? {} : { timestamp: row.timestamp }),
+		...(row.summary === undefined ? {} : { summary: row.summary }),
+		...(row.customType === undefined ? {} : { customType: row.customType }),
+		...(row.customType === "notesoup/reset-marker" && row.data !== undefined ? { data: row.data } : {}),
+		...(row.type === "custom_message" && row.content !== undefined ? { content: contentText(row.content) } : {}),
+		...(row.type === "message" && row.message ? { message: slimMessage(row.message) } : {}),
+	};
+}
+
+function createPiJsonlParser(sessionId: string) {
+	const entries: PiHistoryEntry[] = [];
+	let header = false;
+	return {
+		push(line: string, lineNumber: number, allowIncompleteTail: boolean) {
+			if (line.trim() === "") return;
+			let row: PiHistoryEntry;
+			try { row = JSON.parse(line) as PiHistoryEntry; }
+			catch {
+				if (allowIncompleteTail) return;
+				throw new Error(`malformed Pi transcript JSON at line ${lineNumber}`);
+			}
+			if (!row || typeof row !== "object" || typeof row.type !== "string" || typeof row.id !== "string") throw new Error("invalid Pi transcript entry");
+			if (!header) {
+				if (row.type !== "session" || row.id !== sessionId) throw new Error("Pi transcript belongs to a different session or has no header");
+				header = true;
+				return;
+			}
+			if (row.parentId !== null && typeof row.parentId !== "string") throw new Error("Pi transcript has no tree parent link (unsupported legacy format)");
+			if (row.type === "message" && (!row.message || typeof row.message.role !== "string")) throw new Error("invalid Pi transcript message");
+			entries.push(slimEntry(row));
+		},
+		finish(): HistoryProjection {
+			if (!header) throw new Error("Pi transcript has no session header");
+			const byId = new Map<string, PiHistoryEntry>();
+			for (const entry of entries) {
+				if (byId.has(entry.id)) throw new Error(`duplicate Pi entry ID: ${entry.id}`);
+				byId.set(entry.id, entry);
+			}
+			const branch: PiHistoryEntry[] = [], seen = new Set<string>();
+			let cursor = entries.at(-1);
+			while (cursor) {
+				if (seen.has(cursor.id)) throw new Error("cyclic Pi transcript ancestry");
+				seen.add(cursor.id);
+				branch.push(cursor);
+				if (cursor.parentId === null) break;
+				const parent = byId.get(cursor.parentId!);
+				if (!parent) throw new Error(`Pi transcript missing parent: ${cursor.parentId}`);
+				cursor = parent;
+			}
+			return piHistoryFromEntries(sessionId, entries, branch.reverse());
+		},
+	};
+}
+
 /** Offline files persist append order and parent links; select the final tree entry's ancestry. */
 export function piHistoryFromJsonl(text: string, sessionId: string): HistoryProjection {
 	const lines = text.split("\n");
-	const entries: PiHistoryEntry[] = [];
-	let header = false;
+	const parser = createPiJsonlParser(sessionId);
 	for (let index = 0; index < lines.length; index++) {
-		const line = lines[index]!;
-		if (line.trim() === "") continue;
-		let row: PiHistoryEntry;
-		try { row = JSON.parse(line) as PiHistoryEntry; }
-		catch {
-			if (index === lines.length - 1 && !text.endsWith("\n")) break;
-			throw new Error(`malformed Pi transcript JSON at line ${index + 1}`);
+		parser.push(lines[index]!, index + 1, index === lines.length - 1 && !text.endsWith("\n"));
+	}
+	return parser.finish();
+}
+
+/** Stream oversized Pi JSONL files line-by-line so >512 MiB transcripts never hit V8's string limit. */
+export async function piHistoryFromFile(path: string, sessionId: string, sizeHint?: number): Promise<HistoryProjection> {
+	const size = sizeHint ?? (await stat(path)).size;
+	if (size < STREAM_FILE_BYTES) return piHistoryFromJsonl(await readFile(path, "utf8"), sessionId);
+	const parser = createPiJsonlParser(sessionId);
+	const decoder = new StringDecoder("utf8");
+	let remainder = "";
+	let lineNumber = 0;
+	for await (const chunk of createReadStream(path, { highWaterMark: 1024 * 1024 })) {
+		const text = remainder + decoder.write(chunk as Buffer);
+		let start = 0;
+		for (let nl = text.indexOf("\n"); nl >= 0; nl = text.indexOf("\n", start)) {
+			lineNumber++;
+			parser.push(text.slice(start, nl), lineNumber, false);
+			start = nl + 1;
 		}
-		if (!row || typeof row !== "object" || typeof row.type !== "string" || typeof row.id !== "string") throw new Error("invalid Pi transcript entry");
-		if (!header) {
-			if (row.type !== "session" || row.id !== sessionId) throw new Error("Pi transcript belongs to a different session or has no header");
-			header = true;
-			continue;
-		}
-		if (row.parentId !== null && typeof row.parentId !== "string") throw new Error("Pi transcript has no tree parent link (unsupported legacy format)");
-		if (row.type === "message" && (!row.message || typeof row.message.role !== "string")) throw new Error("invalid Pi transcript message");
-		entries.push(row);
+		remainder = text.slice(start);
 	}
-	if (!header) throw new Error("Pi transcript has no session header");
-	const byId = new Map<string, PiHistoryEntry>();
-	for (const entry of entries) {
-		if (byId.has(entry.id)) throw new Error(`duplicate Pi entry ID: ${entry.id}`);
-		byId.set(entry.id, entry);
+	remainder += decoder.end();
+	if (remainder.length > 0) {
+		lineNumber++;
+		parser.push(remainder, lineNumber, true);
 	}
-	const branch: PiHistoryEntry[] = [], seen = new Set<string>();
-	let cursor = entries.at(-1);
-	while (cursor) {
-		if (seen.has(cursor.id)) throw new Error("cyclic Pi transcript ancestry");
-		seen.add(cursor.id);
-		branch.push(cursor);
-		if (cursor.parentId === null) break;
-		const parent = byId.get(cursor.parentId!);
-		if (!parent) throw new Error(`Pi transcript missing parent: ${cursor.parentId}`);
-		cursor = parent;
-	}
-	return piHistoryFromEntries(sessionId, entries, branch.reverse());
+	return parser.finish();
 }
