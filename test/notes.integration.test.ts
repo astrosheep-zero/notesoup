@@ -118,7 +118,7 @@ test("notes_list browses and searches recent-first snapshots", async () => {
 	const searched = resultText(await call(captured, "notes_list", { query: "needle", limit: 2 }, ctx));
 	assert.match(searched, /- new\.md[^\n]*\n  line 1 at offset_chars 0: needle\n- @project\/design\.md/);
 	assert.match(searched, /line 2 at offset_chars 11: The NEEDLE/);
-	assert.match(searched, /1 more matching notes \| → older: /);
+	assert.match(searched, /1 more matching note \| → older: /);
 
 	const narrowed = resultText(await call(captured, "notes_list", { glob: "@project/**" }, ctx));
 	assert.match(narrowed, /^1 note\n- @project\/design\.md/);
@@ -155,15 +155,15 @@ test("notes_list follows older pages without repeating or skipping notes", async
 	assert.deepEqual(listedAddresses(complete), ["a.md", "b.md", "c.md", "d.md"]);
 	assert.equal(olderPage(complete), undefined, "a single complete page carries no older footer");
 
-	const recipe = olderPage(resultText(await call(captured, "notes_list", { query: "needle", max_matches_per_file: 1, crumpled: false, limit: 2 }, ctx)))!;
+	const recipe = olderPage(resultText(await call(captured, "notes_list", { query: "needle", max_matches_per_note: 1, crumpled: false, limit: 2 }, ctx)))!;
 	assert.equal(recipe.query, "needle");
-	assert.equal(recipe.max_matches_per_file, 1);
+	assert.equal(recipe.max_matches_per_note, 1);
 	assert.equal(recipe.crumpled, false);
 	assert.equal(recipe.limit, 2);
-	assert.match(String(recipe.before), /^\d{4}-\d{2}-\d{2}T[^ ]+ b\.md$/);
+	assert.match(String(recipe.cursor), /^\d{4}-\d{2}-\d{2}T[^ ]+ b\.md$/);
 });
 
-test("notes_list pages named-project addresses that round-trip through before", async () => {
+test("notes_list pages named-project addresses that round-trip through cursor", async () => {
 	const session = manager();
 	const captured = makeExtension(session);
 	const ctx = context(session);
@@ -227,7 +227,7 @@ test("empty notes queries list scoped notes without fabricated matches", async (
 		const listed = resultText(await call(captured, "notes_list", filters, ctx));
 		assert.equal(resultText(await call(captured, "notes_list", { ...filters, query: [] }, ctx)), listed);
 	}
-	assert.match(resultTextError(await call(captured, "notes_list", { max_matches_per_file: 1 }, ctx)).message, /requires a non-empty `query`/);
+	assert.match(resultTextError(await call(captured, "notes_list", { max_matches_per_note: 1 }, ctx)).message, /`max_matches_per_note` requires a non-empty `query`/);
 });
 
 test("notes_list reports omitted files when the wire budget truncates the snapshot", async () => {
@@ -464,7 +464,7 @@ test("an over-budget note search match is a marked prefix with an honest line ad
 	const found = resultText(rawFound);
 	assertWithinBudget(rawFound, "oversized search result");
 	assert.match(found, /^1 note\n- search\.md/);
-	assert.match(found, /1 more matching notes \| → older: /);
+	assert.match(found, /1 more matching note \| → older: /);
 	const match = /line 1 at offset_chars 500: ([^\n]*) \[truncated\]/.exec(found);
 	assert.ok(match, "the shortened line retains its line and body offset");
 	assert.ok(hugeLine.startsWith(match[1]!), "the match preview is a prefix of the original line");
@@ -495,7 +495,7 @@ for (const [label, padding, cap] of [
 		const ctx = context(session);
 		const lines = Array.from({ length: padding > TOOL_OUTPUT_MAX_BYTES ? 3 : 8 }, (_, index) => `needle ${index}${"y".repeat(padding)}`);
 		resultText(await call(captured, "notes_write", { address: "matches.md", content: lines.join("\n") }, ctx));
-		const raw = await call(captured, "notes_list", { query: "needle", max_matches_per_file: cap }, ctx);
+		const raw = await call(captured, "notes_list", { query: "needle", max_matches_per_note: cap }, ctx);
 		assertWithinBudget(raw, label);
 		const found = resultText(raw);
 		assert.doesNotMatch(found, /more matching notes/, "line omissions are separate from omitted pages");

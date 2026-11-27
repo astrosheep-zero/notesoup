@@ -134,7 +134,7 @@ test("write lands a real markdown file with harness frontmatter and a pure body"
 		assert.match(raw, new RegExp(`^${key}: \\d{4}-\\d{2}-\\d{2}T`, "m"), `frontmatter renders ${key} via localIso`);
 	}
 	assert.equal(parseNote(raw).meta.project, projectKey(ctx.cwd, root), "a newly-created session note records its existing project key");
-	assert.match(result, /^created a\/b\.md \| pinned false \| budget 4096 \| readonly false/);
+	assert.equal(result, "created a/b.md", "path-default policy adds no receipt noise");
 	assert.equal(existsSync(join(scopeDir("session", ctx), ".session.json")), false, "ownership is stored in note frontmatter, not a sidecar");
 
 	// A leading YAML block in user content is stripped from the body.
@@ -279,7 +279,7 @@ test("edit is body-scoped with named failures and a replace_all escape hatch", a
 	assert.match(missing.message, /edits\[0\]/, "a zero-match anchor names the failing edit index");
 
 	const all = resultText(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "beta", newText: "B" }], replace_all: true }, ctx));
-	assert.match(all, /^updated edit\.md \|/);
+	assert.equal(all, "updated edit.md");
 	assert.equal(resultRead(await call(captured, "notes_read", { address: "edit.md" }, ctx)).content, "alpha\nB\nB\ngamma", "replace_all replaces every occurrence");
 
 	// An anchor that occurs only in frontmatter is not matched: edits are body-only.
@@ -314,7 +314,7 @@ test("nothing-to-do, not-found, atomic batches, and replace_all zero-match are n
 	assert.equal(readFileSync(file, "utf8"), before, "a failing batch leaves the file byte-identical, frontmatter included");
 
 	const applied = resultText(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "alpha", newText: "A" }, { oldText: "beta", newText: "B" }] }, ctx));
-	assert.match(applied, /^updated edit\.md \|/);
+	assert.equal(applied, "updated edit.md");
 	assert.equal(resultRead(await call(captured, "notes_read", { address: "edit.md" }, ctx)).content, "A\nB");
 
 	const zero = resultTextError(await call(captured, "notes_update", { address: "edit.md", edits: [{ oldText: "zzz", newText: "y" }], replace_all: true }, ctx));
@@ -336,7 +336,7 @@ test("notes_update combines rename_to with edits and metadata but protects live 
 	assert.match(conflict.message, /occupied\.md/, "a live target refuses the move");
 
 	const renamed = resultText(await call(captured, "notes_update", { address: "move-me.md", rename_to: "moved.md", edits: [{ oldText: "body", newText: "x" }], origin: "external", crumpled: true }, ctx));
-	assert.match(renamed, /^moved move-me\.md -> moved\.md \|/);
+	assert.equal(renamed, "moved move-me.md -> moved.md");
 
 	const gone = resultError(await call(captured, "notes_read", { address: "move-me.md" }, ctx));
 	assert.equal(gone.code, "not_found", "the old address is gone");
@@ -347,7 +347,7 @@ test("notes_update combines rename_to with edits and metadata but protects live 
 
 	// Empty filler values are not a combination: a model passing every parameter still gets its crumple.
 	const crumpled = resultText(await call(captured, "notes_update", { address: "moved.md", crumpled: true, edits: [], origin: "self", rename_to: "", replace_all: false }, ctx));
-	assert.match(crumpled, /^updated moved\.md \|/, "an empty rename_to is ignored as if omitted");
+	assert.equal(crumpled, "updated moved.md", "an empty rename_to is ignored as if omitted");
 	const listedCrumpled = resultText(await call(captured, "notes_list", { crumpled: true }, ctx));
 	assert.match(listedCrumpled, /- moved\.md \|/, "the note was crumpled");
 
@@ -408,19 +408,56 @@ test("empty results distinguish hidden notes and unavailable notebooks", async (
 	assert.match(namespace, /@agents could not be read/);
 });
 
-test("notes_list refuses malformed before and treats an empty cursor as absent", async () => {
+test("notes_list refuses malformed cursors and treats an empty cursor as absent", async () => {
 	const session = manager();
 	const captured = makeExtension(session);
 	const ctx = context(session);
 	await call(captured, "notes_write", { address: "a.md", content: "needle" }, ctx);
 	await call(captured, "notes_write", { address: "b.md", content: "needle" }, ctx);
 	const baseline = resultText(await call(captured, "notes_list", { limit: 1 }, ctx));
-	assert.equal(resultText(await call(captured, "notes_list", { limit: 1, before: "" }, ctx)), baseline);
-	for (const before of ["nospace", "not-a-date a.md", "2026-01-01T00:00:00+08:00", "2026-01-01T00:00:00+08:00 ../escape.md"]) {
-		const refusal = resultTextError(await call(captured, "notes_list", { before }, ctx));
+	assert.equal(resultText(await call(captured, "notes_list", { limit: 1, cursor: "" }, ctx)), baseline);
+	for (const cursor of ["nospace", "not-a-date a.md", "2026-01-01T00:00:00+08:00", "2026-01-01T00:00:00+08:00 ../escape.md"]) {
+		const refusal = resultTextError(await call(captured, "notes_list", { cursor }, ctx));
 		assert.equal(refusal.code, "invalid_params");
-		assert.match(refusal.message, /`before`/);
+		assert.match(refusal.message, /`cursor`/);
 	}
+	assert.equal(resultTextError(await call(captured, "notes_list", { cursor: "not-a-date a.md" }, ctx)).message, "`cursor` starts with an invalid ISO 8601 timestamp.");
+	assert.equal(resultTextError(await call(captured, "notes_list", { cursor: "2026-01-01T00:00:00+08:00 ../escape.md" }, ctx)).message, "`cursor` ends with an invalid note address.");
+});
+
+test("notes_list names the cursor and match cap and refuses their legacy spellings", () => {
+	const schema = makeExtension(manager()).tools.get("notes_list")!.parameters as TSchema;
+	assert.equal(Check(schema, { cursor: "2026-01-01T00:00:00+08:00 a.md", max_matches_per_note: 2 }), true);
+	assert.equal(Check(schema, { before: "2026-01-01T00:00:00+08:00 a.md" }), false, "`before` is not an alias");
+	assert.equal(Check(schema, { max_matches_per_file: 2 }), false, "`max_matches_per_file` is not an alias");
+});
+
+test("receipts and list rows show only policy that differs from the path defaults", async () => {
+	const session = manager();
+	const captured = makeExtension(session);
+	const ctx = context(session);
+	assert.equal(resultText(await call(captured, "notes_write", { address: "plain.md", content: "body" }, ctx)), "created plain.md");
+	assert.equal(resultText(await call(captured, "notes_write", { address: "pinned.md", content: "body", pinned: true }, ctx)), "created pinned.md | pinned");
+	assert.equal(resultText(await call(captured, "notes_write", { address: "budgeted.md", content: "body", budget: 10 }, ctx)), "created budgeted.md | budget 10");
+	assert.equal(resultText(await call(captured, "notes_write", { address: "locked.md", content: "body", readonly: true }, ctx)), "created locked.md | readonly");
+	assert.equal(resultText(await call(captured, "notes_write", { address: "CHEATSHEET.md", content: "body" }, ctx)), "created CHEATSHEET.md | pinned", "the default pin is announced once, without the default budget");
+	assert.equal(resultText(await call(captured, "notes_write", { address: "CHEATSHEET.md", content: "body", pinned: false }, ctx)), "overwrote CHEATSHEET.md | pinned false");
+
+	assert.equal(resultText(await call(captured, "notes_update", { address: "plain.md", edits: [{ oldText: "body", newText: "text" }] }, ctx)), "updated plain.md");
+	const listed = resultText(await call(captured, "notes_list", {}, ctx));
+	assert.match(listed, /^- plain\.md \| updated /m);
+	assert.match(listed, /^- pinned\.md \| pinned \| updated /m);
+	assert.match(listed, /^- budgeted\.md \| budget 10 \| updated /m);
+	assert.match(listed, /^- locked\.md \| readonly \| updated /m);
+	assert.match(listed, /^- CHEATSHEET\.md \| pinned false \| updated /m, "the one pin default that was explicitly turned off is named");
+	assert.doesNotMatch(listed, /budget 4096|readonly false|budget 2048/);
+	const readPlain = resultData<NotesReadData>(await call(captured, "notes_read", { address: "plain.md" }, ctx)).metadata;
+	assert.deepEqual({ pinned: readPlain.pinned, budget: readPlain.budget, readonly: readPlain.readonly }, { pinned: false, budget: 4096, readonly: false }, "read metadata keeps the full effective policy");
+
+	await call(captured, "notes_write", { address: "@project/decision.md", content: "body" }, ctx);
+	const scoped = resultText(await call(captured, "notes_list", { glob: "@project/**" }, ctx));
+	assert.match(scoped, /^- @project\/decision\.md \| updated /m, "the current project needs no label on its own rows");
+	assert.doesNotMatch(scoped, /\(project /);
 });
 
 test("notes receipts report resolved identity across scopes", async () => {

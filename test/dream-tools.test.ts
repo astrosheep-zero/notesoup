@@ -47,7 +47,11 @@ test("a dream opens one other project, writes its notes, deletes only crumpled o
 	assert.ok(begun.ok);
 	assert.deepEqual(begun.data.files.map(f => f.address).sort(), ["@projects/beta/rule.md", "@sessions/b1/checkpoint.md", "@sessions/b2/trash.md"]);
 	assert.ok(begun.data.files.every(f => typeof f.last_accessed === "string"), "the dream's list shows each note's last access");
-	assert.match(dreamBegin.render(begun), /\| accessed /);
+	const beganText = dreamBegin.render(begun);
+	assert.match(beganText, /\| accessed /);
+	assert.match(beganText, /^dreaming over beta \(baseline [0-9a-f]+, project_root \/work\/beta\)/);
+	assert.equal(beganText.split("/work/beta").length - 1, 1, "the project root is printed once in the header, not on every row");
+	assert.doesNotMatch(beganText, /pinned false|budget 4096|readonly false/, "path-default policy adds no row noise");
 	assert.equal((await dreamBegin.execute({}, me, state)).ok, false, "only one dream at a time");
 	assert.equal((await dreamBegin.execute({ project: "beta" }, as("other", "alpha"), {})).ok, false, "another session can't dream the same project");
 
@@ -188,7 +192,7 @@ test("dream_begin bounds the complete rendered snapshot, not JSON", async (t) =>
 	assert.ok(Buffer.byteLength(JSON.stringify(result.data)) > TOOL_OUTPUT_MAX_BYTES, "JSON is not charged");
 	assert.ok(result.data.more > 0);
 	assert.equal(result.data.files.length + result.data.more, 120);
-	assert.match(text, /^dreaming over alpha \(baseline [0-9a-f]+\)/);
+	assert.match(text, /^dreaming over alpha \(baseline [0-9a-f]+, project_root \/work\/alpha\)/);
 	assert.match(text, /more matching notes omitted/);
 });
 
@@ -233,7 +237,11 @@ test("named-project mutation receipts carry their project metadata and fit their
 	const ident = () => notesToolContext(dreamingIdentity(me, state), "/work/alpha");
 
 	assert.equal((await notesWrite.execute({ address: "@projects/beta-1/rule", content: "x" }, ident())).ok, false, "named projects stay read-only outside a dream");
-	assert.ok((await dreamBegin.execute({ project: "beta-1" }, me, state)).ok);
+	const begun = await dreamBegin.execute({ project: "beta-1" }, me, state);
+	assert.ok(begun.ok);
+	const header = dreamBegin.render(begun);
+	assert.match(header, /^dreaming over beta-1 \(baseline [0-9a-f]+, project_root \/work\/two\/beta\)\n  Same-basename projects: beta \(\/work\/beta\)\n/);
+	assert.doesNotMatch(header, /\(project_root/, "rows never repeat the header's project context");
 
 	const written = await notesWrite.execute({ address: "@projects/beta-1/rule", content: "merged" }, ident());
 	assert.ok(written.ok);

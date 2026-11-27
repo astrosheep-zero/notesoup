@@ -15,13 +15,13 @@ import { notesIdentityForCall, type NotesToolContext } from "./notes-context.js"
 
 const ORIGIN_VALUES = [Type.Literal("user"), Type.Literal("self"), Type.Literal("external")] as const;
 const ORIGIN = Type.Optional(Type.Union([...ORIGIN_VALUES], {
-	description: "Whose handwriting: user, self, or external. Leave it out to keep what's there.",
+	description: "Author tag (`user`, `self`, or `external`). Omit to keep existing (defaults to `self` on create).",
 }));
-const DESCRIPTION_PARAMETER = Type.Optional(Type.String({ description: "One-line summary of what's inside and when to open it (max 160 chars). Empty string clears it." }));
+const DESCRIPTION_PARAMETER = Type.Optional(Type.String({ description: "One-line summary for the boot index (max 160 chars; empty string clears it)." }));
 const POLICY_PARAMETERS = {
-	pinned: Type.Optional(Type.Boolean({ description: "Tape the page inside the cover: read whole at every wake-up. Five per notebook, CHEATSHEET included." })),
-	budget: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "How much paper the page gets. Writing past it still saves, with a warning. A page over budget gets boiled down: stale lines out, repeats merged, the rest said shorter. More paper is for a page already boiled down that still needs the room." })),
-	readonly: Type.Optional(Type.Boolean({ description: "A paperclip that keeps your own hands off. `false` takes it off — same call is fine." })),
+	pinned: Type.Optional(Type.Boolean({ description: "Inject whole at wake-up (max 5 live pins per notebook, including root `CHEATSHEET.md`)." })),
+	budget: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Advisory character budget (default 4096; 2048 for root `CHEATSHEET.md`). Overflow saves with a warning." })),
+	readonly: Type.Optional(Type.Boolean({ description: "Soft lock against edits, moves, and deletion. Pass `false` to unlock (alone or with edits)." })),
 };
 const PolicySchema = {
 	pinned: Type.Boolean(), budget: Type.Integer(), readonly: Type.Boolean(),
@@ -30,19 +30,29 @@ const WarningsSchema = { warnings: Type.Array(Type.String()) };
 function policyAt(meta: NoteMeta, address: string) {
 	return effectiveNotePolicy(meta, noteFileName(assertAddress(address).path));
 }
-function renderPolicy(policy: { pinned: boolean; budget: number; readonly: boolean }): string {
+function renderPolicy(policy: NotePolicy): string {
 	return `pinned ${policy.pinned} | budget ${policy.budget} | readonly ${policy.readonly}`;
+}
+/** Only policy that differs from the note's own path defaults; an ordinary note renders nothing. */
+function renderSparsePolicy(policy: NotePolicy, address: string): string {
+	const defaults = effectiveNotePolicy({}, noteFileName(assertAddress(address).path));
+	const tokens: string[] = [];
+	if (policy.pinned) tokens.push("pinned");
+	else if (defaults.pinned) tokens.push("pinned false");
+	if (policy.budget !== defaults.budget) tokens.push(`budget ${policy.budget}`);
+	if (policy.readonly) tokens.push("readonly");
+	return tokens.join(" | ");
 }
 function withWarnings(text: string, data: { warnings: string[] }): string {
 	return [text, ...data.warnings].join("\n");
 }
 
-const CRUMPLED_PARAMETER = Type.Optional(Type.Boolean({ description: "`true` balls the page up: gone from list and search, still readable. `false` smooths it flat again." }));
-const CRUMPLED_LIST_PARAMETER = Type.Optional(Type.Boolean({ description: "Only the crumpled balls." }));
-const FILE_LIMIT_PARAMETER = Type.Optional(Type.Integer({ minimum: 1, description: "How many pages at most." }));
-const GLOB_PARAMETER = Type.Optional(Type.String({ minLength: 1, description: "Which drawers to open. Leave it out for this session and your current notebooks. `@project/**` one shelf · `CHEATSHEET.md` that page in every notebook · `**` everything · `@sessions/*/**` every session." }));
+const CRUMPLED_PARAMETER = Type.Optional(Type.Boolean({ description: "`true` crumples the note (hides from list/search, keeps readable); `false` restores it." }));
+const CRUMPLED_LIST_PARAMETER = Type.Optional(Type.Boolean({ description: "`true` lists crumpled notes; `false` or omitted lists live notes." }));
+const FILE_LIMIT_PARAMETER = Type.Optional(Type.Integer({ minimum: 1, description: "Maximum notes to return." }));
+const GLOB_PARAMETER = Type.Optional(Type.String({ minLength: 1, description: "Address glob. Omit for this session and current notebooks; `**` searches all notebooks; `@projects/*/**` or `@sessions/*/**` lists named notebooks." }));
 const CWD_PARAMETER = Type.Optional(Type.String({ minLength: 1, description: "Treat this directory's project as `@project/`." }));
-const ADDRESS_PARAMETER = Type.String({ description: "Which drawer the page sits in. `plan.md` — this session's desk, cleared when it ends. `@project/` this project's shelf · `@human/` your human's file · `@self/` your own notebook · `@model/` your brain's. `@projects/<name>/`, `@sessions/<id>/`, `@agents/<name>/`, `@models/<name>/` — someone else's shelf: read only. Paper, not files: hand one to read/write/edit/bash and a real `@project` folder is born." });
+const ADDRESS_PARAMETER = Type.String({ description: "Note address: `<path>` (session), `@project/<path>`, `@human/<path>`, `@self/<path>`, `@model/<path>`, or read-only `@projects/<name>/<path>`, `@sessions/<id>/<path>`, `@agents/<name>/<path>`, `@models/<name>/<path>`. Never pass `@` addresses to filesystem tools." });
 
 /**
  * Typed refusal. Every fact a caller needs is already in the message; there is no separate context.
@@ -196,15 +206,16 @@ export function listedFile(row: Pick<NoteRow, "address" | "meta"> & { body?: str
 	return { ...noteIdentity(identity, row.address), ...policy, warnings: row.warnings ?? (row.body === undefined ? [] : noteBudgetWarnings(row.body, policy)), updated_at: localIso(row.meta.updatedAt), ...(row.meta.crumpledAt === undefined ? {} : { crumpled_at: row.meta.crumpledAt }), ...(typeof row.meta.description === "string" ? { description: row.meta.description } : {}) };
 }
 
-export const notesWriteParameters = Type.Object({ address: ADDRESS_PARAMETER, content: Type.String({ description: "The whole page." }), origin: ORIGIN, description: DESCRIPTION_PARAMETER, ...POLICY_PARAMETERS, cwd: CWD_PARAMETER }, { additionalProperties: false });
+export const notesWriteParameters = Type.Object({ address: ADDRESS_PARAMETER, content: Type.String({ description: "Full markdown body." }), origin: ORIGIN, description: DESCRIPTION_PARAMETER, ...POLICY_PARAMETERS, cwd: CWD_PARAMETER }, { additionalProperties: false });
 
 function renderWriteData(data: NotesWriteData): string {
-	return withWarnings(`${data.outcome} ${renderIdentity(data)} | ${renderPolicy(data)}`, data);
+	const sparse = renderSparsePolicy(data, data.address);
+	return withWarnings(`${data.outcome} ${renderIdentity(data)}${sparse === "" ? "" : ` | ${sparse}`}`, data);
 }
 
 export const notesWrite = {
 	name: "notes_write", label: "Notes write",
-	description: "Take a fresh page and write it — or rip out the old one and write it again. Title it for what's inside and when you'll reach for it.",
+	description: "Create or overwrite a note. Set `description` (one line, max 160 chars) so boot indexes it.",
 	parameters: notesWriteParameters, executionMode: "sequential",
 	async execute(params: Static<typeof notesWriteParameters>, context: NotesToolContext): Promise<Outcome<NotesWriteData>> {
 		try {
@@ -218,13 +229,13 @@ export const notesWrite = {
 
 export const notesUpdateParameters = Type.Object({
 	address: ADDRESS_PARAMETER,
-	edits: Type.Optional(Type.Array(Type.Object({ oldText: Type.String({ description: "The passage as it stands on the page." }), newText: Type.String({ description: "What goes in its place." }) }, { additionalProperties: false }), { description: "Pen strokes, in order. Each `oldText` is the exact passage — same case, found once — and `newText` is what goes in its place." })),
+	edits: Type.Optional(Type.Array(Type.Object({ oldText: Type.String({ description: "Exact text to replace." }), newText: Type.String({ description: "Replacement text." }) }, { additionalProperties: false }), { description: "Sequential exact replacements; each `oldText` must match once unless `replace_all` is true." })),
 	origin: ORIGIN,
 	description: DESCRIPTION_PARAMETER,
 	...POLICY_PARAMETERS,
 	crumpled: CRUMPLED_PARAMETER,
-	replace_all: Type.Optional(Type.Boolean({ description: "Strike every copy of `oldText`, not just one." })),
-	rename_to: Type.Optional(Type.String({ description: "Move the page to another address. Never lands on top of a live page; nothing pointing at it follows." })),
+	replace_all: Type.Optional(Type.Boolean({ description: "Replace every occurrence of `oldText` instead of requiring a unique match." })),
+	rename_to: Type.Optional(Type.String({ description: "Destination address to move the note to; refuses if a live note exists there." })),
 	cwd: CWD_PARAMETER,
 }, { additionalProperties: false });
 
@@ -232,12 +243,13 @@ function renderUpdateData(data: NotesUpdateData): string {
 	const receipt = data.rename_from === undefined
 		? `${data.change_kind === "none" ? "unchanged" : "updated"} ${renderIdentity(data)}`
 		: `moved ${data.rename_from} -> ${data.address}`;
-	return withWarnings(`${receipt} | ${renderPolicy(data)}`, data);
+	const sparse = renderSparsePolicy(data, data.address);
+	return withWarnings(`${receipt}${sparse === "" ? "" : ` | ${sparse}`}`, data);
 }
 
 export const notesUpdate = {
 	name: "notes_update", label: "Notes update",
-	description: "Work on a page you already have: cross out and rewrite lines, move it, pin it, lock it, give it more paper, crumple it. Keep every page true to now: wrong, stale, or no-longer-mattering lines get rewritten or struck where they stand. The page stays one page.",
+	description: "Edit an existing note's text or metadata, move it (`rename_to`), or crumple/restore it (`crumpled`).",
 	parameters: notesUpdateParameters, executionMode: "sequential",
 	async execute(params: Static<typeof notesUpdateParameters>, context: NotesToolContext, onChange?: (change: NoteChange) => void): Promise<Outcome<NotesUpdateData>> {
 		try {
@@ -263,7 +275,7 @@ function renderReadData(data: NotesReadData): string {
 
 export const notesRead = {
 	name: "notes_read", label: "Notes read",
-	description: "Read a page. If cut short, continue at the shown `offset_chars` (`next_offset_chars` in structured results).",
+	description: "Read a note. If truncated, pass the shown `offset_chars` (`next_offset_chars` in structured results) to continue.",
 	parameters: notesReadParameters, outputSchema: resultSchema(NotesReadDataSchema),
 	async execute(params: Static<typeof notesReadParameters>, context: NotesToolContext): Promise<Outcome<NotesReadData>> {
 		try {
@@ -284,18 +296,27 @@ export const notesRead = {
 
 export const notesListParameters = Type.Object({
 	glob: GLOB_PARAMETER,
-	query: Type.Optional(searchQuery()),
-	max_matches_per_file: Type.Optional(Type.Integer({ minimum: 1, description: "How many hit lines per note at most; requires a query." })),
+	query: Type.Optional(searchQuery("Case-insensitive literal text, or a list (any match). Omit to list notes.")),
+	max_matches_per_note: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum matching lines shown per note; requires `query`." })),
 	crumpled: CRUMPLED_LIST_PARAMETER,
 	limit: FILE_LIMIT_PARAMETER,
-	before: Type.Optional(Type.String({ description: "Older page cursor. Copy `before` from an `→ older` footer." })),
+	cursor: Type.Optional(Type.String({ description: "Older page cursor from an `→ older` footer (`<updated_at> <address>`)." })),
 	cwd: CWD_PARAMETER,
 }, { additionalProperties: false });
 
-export function renderListData<T extends NotesListData["files"][number] & { last_accessed?: string }>(data: Snapshot<T>, renderMore: (more: number, files: T[]) => string = (more) => `${more} more matching notes omitted; narrow with glob`): string {
+function moreMatches(more: number, tail: string): string {
+	return `${more} more matching ${more === 1 ? "note" : "notes"}${tail}`;
+}
+
+export function renderListData<T extends NotesListData["files"][number] & { last_accessed?: string }>(data: Snapshot<T>, renderMore: (more: number, files: T[]) => string = (more) => moreMatches(more, " omitted; narrow with glob"), options: { omitNamedProjectContext?: boolean } = {}): string {
 	const lines = [`${data.files.length} ${data.files.length === 1 ? "note" : "notes"}`];
 	for (const file of data.files) {
-		const fields = [file.description === undefined ? `- ${renderIdentity(file)}` : `- ${renderIdentity(file)} — ${file.description}`, renderPolicy(file), `updated ${file.updated_at}`];
+		// The current project is already the context of a `@project/` row; named notebooks keep their receipt.
+		const identity = file.address.startsWith("@project/") || options.omitNamedProjectContext
+			? renderIdentity({ address: file.address })
+			: renderIdentity(file);
+		const sparse = renderSparsePolicy(file, file.address);
+		const fields = [`- ${identity}${file.description === undefined ? "" : ` — ${file.description}`}`, ...(sparse === "" ? [] : [sparse]), `updated ${file.updated_at}`];
 		if (file.last_accessed !== undefined) fields.push(`accessed ${file.last_accessed}`);
 		if (file.crumpled_at !== undefined) fields.push(`crumpled ${file.crumpled_at}`);
 		if (file.matches) fields.push(`${file.matches.length} ${file.matches.length === 1 ? "match" : "matches"}${file.more_matches ? `, ${file.more_matches} more lines` : ""}`);
@@ -335,16 +356,16 @@ function fitSearchFile(file: ListFile, fits: (candidate: ListFile) => boolean): 
 
 type ListCursor = { atMs: number; address: string };
 
-function parseBeforeCursor(raw: string | undefined, identity: NotesIdentity): Outcome<ListCursor | undefined> {
+function parseCursor(raw: string | undefined, identity: NotesIdentity): Outcome<ListCursor | undefined> {
 	if (raw === undefined || raw === "") return success(undefined);
 	const space = raw.indexOf(" ");
-	if (space <= 0 || space === raw.length - 1) return failure("invalid_params", "`before` must be `<updated_at> <address>`.");
+	if (space <= 0 || space === raw.length - 1) return failure("invalid_params", "`cursor` must be `<updated_at> <address>`.");
 	const atMs = parseIsoTimestamp(raw.slice(0, space));
-	if (atMs === undefined) return failure("invalid_params", "`before` starts with an invalid ISO 8601 timestamp.");
+	if (atMs === undefined) return failure("invalid_params", "`cursor` starts with an invalid ISO 8601 timestamp.");
 	try {
 		return success({ atMs, address: noteIdentity(identity, raw.slice(space + 1)).address });
 	} catch {
-		return failure("invalid_params", "`before` ends with an invalid note address.");
+		return failure("invalid_params", "`cursor` ends with an invalid note address.");
 	}
 }
 
@@ -356,29 +377,29 @@ function olderThan(file: ListFile, cursor: ListCursor): boolean {
 
 function renderOlderPage(more: number, files: ListFile[], params: Static<typeof notesListParameters>, searching: boolean): string {
 	const last = files[files.length - 1];
-	if (last === undefined) return `${more} more matching notes omitted; narrow glob`;
+	if (last === undefined) return moreMatches(more, " omitted; narrow glob");
 	const next: Record<string, unknown> = {};
 	if (params.glob !== undefined) next.glob = params.glob;
 	if (searching) next.query = params.query;
-	if (params.max_matches_per_file !== undefined) next.max_matches_per_file = params.max_matches_per_file;
+	if (params.max_matches_per_note !== undefined) next.max_matches_per_note = params.max_matches_per_note;
 	if (params.crumpled !== undefined) next.crumpled = params.crumpled;
 	if (params.limit !== undefined) next.limit = params.limit;
 	if (params.cwd !== undefined) next.cwd = params.cwd;
-	next.before = `${last.updated_at} ${last.address}`;
-	return `${more} more matching notes | → older: ${JSON.stringify(next)}`;
+	next.cursor = `${last.updated_at} ${last.address}`;
+	return moreMatches(more, ` | → older: ${JSON.stringify(next)}`);
 }
 
 export const notesList = {
 	name: "notes_list", label: "Notes list",
-	description: "List or search notes, newest first. A query matches literal text (ignoring case) and returns hit lines and read offsets. Follow an `→ older` footer with `before` to keep reading.",
+	description: "List or search notes, newest first. Literal case-insensitive `query` returns matching lines and `offset_chars`. Pass `→ older` back (with `cursor`) for older pages.",
 	parameters: notesListParameters,
 	async execute(params: Static<typeof notesListParameters>, context: NotesToolContext): Promise<Outcome<NotesListData>> {
 		try {
 			const queries = searchQueries(params.query);
 			const { glob, crumpled, limit } = params;
-			if (!queries.length && params.max_matches_per_file !== undefined) return failure("invalid_params", "`max_matches_per_file` requires a non-empty `query`.");
+			if (!queries.length && params.max_matches_per_note !== undefined) return failure("invalid_params", "`max_matches_per_note` requires a non-empty `query`.");
 			const identity = notesIdentityForCall(context, params.cwd);
-			const cursor = parseBeforeCursor(params.before, identity);
+			const cursor = parseCursor(params.cursor, identity);
 			if (!cursor.ok) return cursor;
 			const store = createNotesStore(identity);
 			const result = queries.length
@@ -390,7 +411,7 @@ export const notesList = {
 				? keepMatches({
 					...listedFile(row, identity),
 					matches: row.matches.map(match => ({ line: match.line, text: match.text, offset_chars: match.offsetChars })),
-				}, params.max_matches_per_file)
+				}, params.max_matches_per_note)
 				: listedFile(row, identity));
 			const page = files.filter(file => cursor.data === undefined || olderThan(file, cursor.data));
 			const outcome = snapshot(page, limit, result.status, data => renderListData(data, (more, shown) => renderOlderPage(more, shown, params, queries.length > 0)), queries.length ? fitSearchFile : undefined);
@@ -398,5 +419,5 @@ export const notesList = {
 			return success({ ...outcome.data, older: renderOlderPage(outcome.data.more, outcome.data.files, params, queries.length > 0) });
 		} catch (error) { return failureOf(error); }
 	},
-	render: (result: Outcome<NotesListData>): string => renderOutcome(result, data => renderListData(data, more => data.older ?? `${more} more matching notes omitted; narrow with glob`)),
+	render: (result: Outcome<NotesListData>): string => renderOutcome(result, data => renderListData(data, more => data.older ?? moreMatches(more, " omitted; narrow with glob"))),
 } as const;

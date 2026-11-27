@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Type, type Static } from "typebox";
 import { localIso } from "../notes/frontmatter.js";
 import { compareNoteRows, createNotesStore, noteIdentity, type NoteRow, type NotesIdentity } from "../notes/index.js";
-import { projectNamespaces } from "../notes/project-namespace.js";
+import { projectNamespaces, projectReceipt, type ProjectReceipt } from "../notes/project-namespace.js";
 import { gitCommit } from "../dream/git.js";
 import { trySqliteLock } from "../sqlite-lock.js";
 import { failure, success, type Outcome } from "../result.js";
@@ -54,18 +54,20 @@ export function dreamingIdentity(identity: NotesIdentity, state: DreamState): No
 const NOT_DREAMING = "No dream is open; call dream_begin first.";
 
 export const dreamBeginParameters = Type.Object({
-	project: Type.Optional(Type.String({ description: "Which project's pages; leave it out for this one." })),
+	project: Type.Optional(Type.String({ description: "Project slug to dream over (see `notes_list` with `@projects/*/**`). Omit for the current project." })),
 }, { additionalProperties: false });
 
-export type DreamBeginData = Snapshot<ListedFile & { last_accessed: string }> & { project: string; baseline: string };
+export type DreamBeginData = Snapshot<ListedFile & { last_accessed: string }> & { project: string; baseline: string } & ProjectReceipt;
 
 function renderBeginData(data: DreamBeginData): string {
-	return `dreaming over ${data.project} (baseline ${data.baseline})\n${renderListData(data)}`;
+	const header = `dreaming over ${data.project} (baseline ${data.baseline}${data.project_root === undefined ? "" : `, project_root ${data.project_root}`})`;
+	const siblings = data.project_siblings === undefined ? "" : `\n  Same-basename projects: ${data.project_siblings.map(sibling => `${sibling.name} (${sibling.path})`).join(", ")}`;
+	return `${header}${siblings}\n${renderListData(data, undefined, { omitNamedProjectContext: true })}`;
 }
 
 export const dreamBegin = {
 	name: "dream_begin", label: "Dream begin",
-	description: "Spread one project's pages across the table — its project shelf, every session page born there, crumpled balls included. Until `dream_end` your pen works on all of them; other sessions' pages can be rewritten, not added to.",
+	description: "Open a project's notes (`@projects/<project>/**` and its session notes, live and crumpled) for consolidation after recording a Git baseline. Unlocks writes across those notes until `dream_end`.",
 	parameters: dreamBeginParameters,
 	async execute(params: Static<typeof dreamBeginParameters>, identity: NotesIdentity, state: DreamState): Promise<Outcome<DreamBeginData>> {
 		if (state.project !== undefined || state.pending !== undefined) {
@@ -76,6 +78,7 @@ export const dreamBegin = {
 		if (project !== identity.projectKey && !projectNamespaces(identity.home).some(namespace => namespace.name === project)) {
 			return failure("not_found", `No project named ${JSON.stringify(project)}; notes_list with glob @projects/*/** shows the names.`);
 		}
+		const receipt = projectReceipt(identity.home, project);
 		const release = trySqliteLock(join(identity.home, ".dream.lock.sqlite"), 0);
 		if (!release) return failure("already_dreaming", "Another dream is open in this notes home.");
 		// Publish ownership before the first await so shutdown can release this transaction.
@@ -96,7 +99,7 @@ export const dreamBegin = {
 			rows.sort(compareNoteRows);
 			const listed = snapshot(rows.map(row => ({ ...listedFile(row, identity), last_accessed: localIso(row.meta.lastAccessed) })), undefined, { namespacesUnavailable: unavailable },
 				// Reserve the header before committing; Git object IDs are at most 64 hex digits.
-				(data) => renderBeginData({ ...data, project, baseline: "0".repeat(64) }));
+				(data) => renderBeginData({ ...data, project, baseline: "0".repeat(64), ...receipt }));
 			if (!listed.ok) {
 				releaseOpening(state, opening);
 				return listed;
@@ -111,7 +114,7 @@ export const dreamBegin = {
 			state.project = opening.project;
 			state.release = opening.release;
 			delete state.pending;
-			return success({ project, baseline: baseline.commit, ...listed.data });
+			return success({ project, baseline: baseline.commit, ...receipt, ...listed.data });
 		} catch (error) {
 			if (!currentOpening(state, opening)) return cancelledOpening(state, opening);
 			releaseOpening(state, opening);
@@ -121,12 +124,12 @@ export const dreamBegin = {
 	render: (result: Outcome<DreamBeginData>): string => renderOutcome(result, renderBeginData),
 } as const;
 
-export const dreamForgetParameters = Type.Object({ address: Type.String({ description: "Which crumpled page goes in the bin." }) }, { additionalProperties: false });
+export const dreamForgetParameters = Type.Object({ address: Type.String({ description: "Address of the crumpled note to delete." }) }, { additionalProperties: false });
 export type DreamForgetData = ReturnType<typeof noteIdentity>;
 
 export const dreamForget = {
 	name: "dream_forget", label: "Dream forget",
-	description: "Throw a crumpled page in the bin for good. Only crumpled pages go.",
+	description: "Permanently delete a crumpled note in the open dream. Refuses live or readonly notes.",
 	parameters: dreamForgetParameters,
 	async execute(params: Static<typeof dreamForgetParameters>, identity: NotesIdentity, state: DreamState): Promise<Outcome<DreamForgetData>> {
 		if (state.project === undefined) return failure("not_dreaming", NOT_DREAMING);
@@ -144,7 +147,7 @@ export type DreamEndData = { project: string; commit?: string; audit_error?: str
 
 export const dreamEnd = {
 	name: "dream_end", label: "Dream end",
-	description: "Stack the pages, file them, close the drawer.",
+	description: "Commit dream changes to the notes Git repo and close the open dream.",
 	parameters: dreamEndParameters,
 	async execute(_params: Static<typeof dreamEndParameters>, identity: NotesIdentity, state: DreamState): Promise<Outcome<DreamEndData>> {
 		const project = state.project;

@@ -89,7 +89,7 @@ test("tools set policy, validate values, and visibly report effective policy and
 	assert.equal("outputSchema" in notesWrite, false);
 	assert.deepEqual(data(written).warnings, [], "2 astral characters are within budget");
 	assert.equal(data(written).budget, 2);
-	assert.match(notesWrite.render(written), /pinned true \| budget 2 \| readonly true/);
+	assert.match(notesWrite.render(written), /^created custom\.md \| pinned \| budget 2 \| readonly$/);
 	const updated = await notesUpdate.execute({ address: "custom", readonly: false, edits: [{ oldText: "😀".repeat(2), newText: "😀".repeat(3) }] }, context);
 	assert.equal("outputSchema" in notesUpdate, false);
 	assert.equal(data(updated).warnings.length, 1);
@@ -104,11 +104,13 @@ test("tools set policy, validate values, and visibly report effective policy and
 	const list = await notesList.execute({}, context);
 	assert.equal("outputSchema" in notesList, false);
 	assert.equal(data(list).files[0]!.pinned, true);
-	assert.match(notesList.render(list), /pinned true \| budget 2 \| readonly false/);
+	assert.match(notesList.render(list), /custom\.md \| pinned \| budget 2 \| updated/);
+	assert.doesNotMatch(notesList.render(list), /readonly false/);
 	assert.match(notesList.render(list), /Warning: note body is 3/);
-	const search = await notesList.execute({ query: "😀", max_matches_per_file: 1 }, context);
+	const search = await notesList.execute({ query: "😀", max_matches_per_note: 1 }, context);
 	assert.equal(data(search).files[0]!.budget, 2);
-	assert.match(notesList.render(search), /pinned true \| budget 2 \| readonly false/);
+	assert.match(notesList.render(search), /custom\.md \| pinned \| budget 2 \| updated/);
+	assert.doesNotMatch(notesList.render(search), /readonly false/);
 	assert.match(notesList.render(search), /Warning: note body is 3/);
 	const overflow = await notesWrite.execute({ address: "overflow", content: "😀".repeat(3), budget: 2 }, context);
 	for (const warnings of [data(overflow).warnings, data(read).warnings]) {
