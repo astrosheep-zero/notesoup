@@ -43,6 +43,7 @@ Keep notes focused on what is true now; if a piece of past context still matters
 In `notes_list`, omit `glob` for this session and the current shared notebooks. Use `**` for all notebooks or `@sessions/*/**` for all sessions.
 
 - **A note**: add `glob` to narrow where `notes_list` looks, and `query` if you remember a phrase. Then use `notes_read` with the address and, for a match, its `offset_chars`.
+- **Older notes**: when `notes_list` ends with `→ older: {…}`, call it again with that object to see older matches. Continue until the line is gone.
 ### Shared search and read conventions
 
 Queries look for literal text, ignoring case. A list of phrases matches any one of them.

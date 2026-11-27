@@ -5,12 +5,12 @@ import { effectiveNotePolicy, noteBudgetWarnings } from "../notes/policy.js";
 import { Type, type Static } from "typebox";
 import { localIso } from "../notes/frontmatter.js";
 import { isFilesystemError } from "../notes/fs-error.js";
-import { compareNoteRows, createNotesStore, NoteError, noteIdentity, type NoteChange, type NotePolicy, type NoteMeta, type NoteQueryStatus, type NoteRow } from "../notes/index.js";
+import { compareNoteRows, createNotesStore, NoteError, noteIdentity, type NoteChange, type NotePolicy, type NoteMeta, type NoteQueryStatus, type NoteRow, type NoteSearchRow } from "../notes/index.js";
 import { TOOL_OUTPUT_LIMIT } from "./output.js";
 import { failure, success, type Outcome } from "../result.js";
 import { InvalidQueryError, prefixFit, searchQueries } from "../text-match.js";
 import { fitsResult, fitsText, resultSchema, readTextWindow, renderOutcome, renderTextWindow, structuredBytes, TextWindowRequestSchema, TextWindowSchema } from "./result.js";
-import { searchQuery } from "./schema.js";
+import { parseIsoTimestamp, searchQuery } from "./schema.js";
 import { notesIdentityForCall, type NotesToolContext } from "./notes-context.js";
 
 const ORIGIN_VALUES = [Type.Literal("user"), Type.Literal("self"), Type.Literal("external")] as const;
@@ -159,9 +159,9 @@ export type NotesReadData = Static<typeof NotesReadDataSchema>;
 
 export type ListedFile = NoteReceipt & { updated_at: string; crumpled_at?: string; description?: string };
 type Match = { line: number; text: string; offset_chars: number };
-type SearchFile = ListedFile & { matches: Match[]; more_matches?: number };
+type ListFile = ListedFile & { matches?: Match[]; more_matches?: number };
 export type Snapshot<T> = { files: T[]; more: number; namespaces_unavailable: string[] };
-export type NotesListData = Snapshot<ListedFile & { matches?: Match[]; more_matches?: number }>;
+export type NotesListData = Snapshot<ListFile> & { older?: string };
 
 /** Keep identities intact. Only search previews may shrink to make the first row fit. */
 export function snapshot<T extends { address: string }>(
@@ -288,6 +288,7 @@ export const notesListParameters = Type.Object({
 	max_matches_per_file: Type.Optional(Type.Integer({ minimum: 1, description: "How many hit lines per note at most; requires a query." })),
 	crumpled: CRUMPLED_LIST_PARAMETER,
 	limit: FILE_LIMIT_PARAMETER,
+	before: Type.Optional(Type.String({ description: "Older page cursor. Copy `before` from an `→ older` footer." })),
 	cwd: CWD_PARAMETER,
 }, { additionalProperties: false });
 
@@ -307,32 +308,69 @@ export function renderListData<T extends NotesListData["files"][number] & { last
 	return lines.join("\n");
 }
 
-function keepMatches(file: SearchFile, count = file.matches.length): SearchFile {
-	const more = (file.more_matches ?? 0) + Math.max(0, file.matches.length - count);
-	return { ...file, matches: file.matches.slice(0, count), ...(more ? { more_matches: more } : {}) };
+function keepMatches(file: ListFile, count = file.matches?.length ?? 0): ListFile {
+	const matches = file.matches ?? [];
+	const more = (file.more_matches ?? 0) + Math.max(0, matches.length - count);
+	return { ...file, matches: matches.slice(0, count), ...(more ? { more_matches: more } : {}) };
 }
 
 /** A shortened match line still ends with a marker, so its own text says it was cut. */
 export const MATCH_SHORTENED_MARKER = " [truncated]";
 
 /** Prefer whole match lines; shorten the first line only if no whole line fits, and mark it. */
-function fitSearchFile(file: SearchFile, fits: (candidate: SearchFile) => boolean): SearchFile {
+function fitSearchFile(file: ListFile, fits: (candidate: ListFile) => boolean): ListFile {
+	const matches = file.matches ?? [];
 	let low = 0;
-	let high = file.matches.length;
+	let high = matches.length;
 	while (low < high) {
 		const mid = Math.ceil((low + high) / 2);
 		if (fits(keepMatches(file, mid))) low = mid;
 		else high = mid - 1;
 	}
-	if (low > 0 || file.matches.length === 0) return keepMatches(file, low);
-	const first = file.matches[0]!;
-	const withText = (text: string): SearchFile => ({ ...keepMatches(file, 1), matches: [{ ...first, text: `${text}${MATCH_SHORTENED_MARKER}` }] });
+	if (low > 0 || matches.length === 0) return keepMatches(file, low);
+	const first = matches[0]!;
+	const withText = (text: string): ListFile => ({ ...keepMatches(file, 1), matches: [{ ...first, text: `${text}${MATCH_SHORTENED_MARKER}` }] });
 	return withText(prefixFit(first.text, text => fits(withText(text))));
+}
+
+type ListCursor = { atMs: number; address: string };
+
+function parseBeforeCursor(raw: string | undefined, identity: NotesIdentity): Outcome<ListCursor | undefined> {
+	if (raw === undefined || raw === "") return success(undefined);
+	const space = raw.indexOf(" ");
+	if (space <= 0 || space === raw.length - 1) return failure("invalid_params", "`before` must be `<updated_at> <address>`.");
+	const atMs = parseIsoTimestamp(raw.slice(0, space));
+	if (atMs === undefined) return failure("invalid_params", "`before` starts with an invalid ISO 8601 timestamp.");
+	try {
+		return success({ atMs, address: noteIdentity(identity, raw.slice(space + 1)).address });
+	} catch {
+		return failure("invalid_params", "`before` ends with an invalid note address.");
+	}
+}
+
+/** Newest first, address ascending on a tie; a cursor keeps only the pages strictly after itself. */
+function olderThan(file: ListFile, cursor: ListCursor): boolean {
+	const atMs = parseIsoTimestamp(file.updated_at)!;
+	return atMs < cursor.atMs || (atMs === cursor.atMs && file.address.localeCompare(cursor.address) > 0);
+}
+
+function renderOlderPage(more: number, files: ListFile[], params: Static<typeof notesListParameters>, searching: boolean): string {
+	const last = files[files.length - 1];
+	if (last === undefined) return `${more} more matching notes omitted; narrow glob`;
+	const next: Record<string, unknown> = {};
+	if (params.glob !== undefined) next.glob = params.glob;
+	if (searching) next.query = params.query;
+	if (params.max_matches_per_file !== undefined) next.max_matches_per_file = params.max_matches_per_file;
+	if (params.crumpled !== undefined) next.crumpled = params.crumpled;
+	if (params.limit !== undefined) next.limit = params.limit;
+	if (params.cwd !== undefined) next.cwd = params.cwd;
+	next.before = `${last.updated_at} ${last.address}`;
+	return `${more} more matching notes | → older: ${JSON.stringify(next)}`;
 }
 
 export const notesList = {
 	name: "notes_list", label: "Notes list",
-	description: "List or search notes, newest first. A query matches literal text (ignoring case) and returns hit lines and read offsets. If notes were omitted, narrow `glob`.",
+	description: "List or search notes, newest first. A query matches literal text (ignoring case) and returns hit lines and read offsets. Follow an `→ older` footer with `before` to keep reading.",
 	parameters: notesListParameters,
 	async execute(params: Static<typeof notesListParameters>, context: NotesToolContext): Promise<Outcome<NotesListData>> {
 		try {
@@ -340,18 +378,25 @@ export const notesList = {
 			const { glob, crumpled, limit } = params;
 			if (!queries.length && params.max_matches_per_file !== undefined) return failure("invalid_params", "`max_matches_per_file` requires a non-empty `query`.");
 			const identity = notesIdentityForCall(context, params.cwd);
+			const cursor = parseBeforeCursor(params.before, identity);
+			if (!cursor.ok) return cursor;
 			const store = createNotesStore(identity);
-			if (!queries.length) {
-				const { rows, status } = await store.listWithStatus({ glob, crumpled });
-				return snapshot(rows.map(row => listedFile(row, identity)), limit, status, renderListData);
-			}
-			const { rows, status } = await store.searchWithStatus(queries, { glob, crumpled });
-			const files = rows.sort(compareNoteRows).map(row => keepMatches({
-				...listedFile(row, identity),
-				matches: row.matches.map(match => ({ line: match.line, text: match.text, offset_chars: match.offsetChars })),
-			}, params.max_matches_per_file));
-			return snapshot(files, limit, status, renderListData, fitSearchFile);
+			const result = queries.length
+				? await store.searchWithStatus(queries, { glob, crumpled })
+				: await store.listWithStatus({ glob, crumpled });
+			const rows: Array<NoteRow | NoteSearchRow> = result.rows;
+			rows.sort(compareNoteRows);
+			const files = rows.map(row => "matches" in row
+				? keepMatches({
+					...listedFile(row, identity),
+					matches: row.matches.map(match => ({ line: match.line, text: match.text, offset_chars: match.offsetChars })),
+				}, params.max_matches_per_file)
+				: listedFile(row, identity));
+			const page = files.filter(file => cursor.data === undefined || olderThan(file, cursor.data));
+			const outcome = snapshot(page, limit, result.status, data => renderListData(data, (more, shown) => renderOlderPage(more, shown, params, queries.length > 0)), queries.length ? fitSearchFile : undefined);
+			if (!outcome.ok || outcome.data.more === 0) return outcome;
+			return success({ ...outcome.data, older: renderOlderPage(outcome.data.more, outcome.data.files, params, queries.length > 0) });
 		} catch (error) { return failureOf(error); }
 	},
-	render: (result: Outcome<NotesListData>): string => renderOutcome(result, renderListData),
+	render: (result: Outcome<NotesListData>): string => renderOutcome(result, data => renderListData(data, more => data.older ?? `${more} more matching notes omitted; narrow with glob`)),
 } as const;

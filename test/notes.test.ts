@@ -408,6 +408,21 @@ test("empty results distinguish hidden notes and unavailable notebooks", async (
 	assert.match(namespace, /@agents could not be read/);
 });
 
+test("notes_list refuses malformed before and treats an empty cursor as absent", async () => {
+	const session = manager();
+	const captured = makeExtension(session);
+	const ctx = context(session);
+	await call(captured, "notes_write", { address: "a.md", content: "needle" }, ctx);
+	await call(captured, "notes_write", { address: "b.md", content: "needle" }, ctx);
+	const baseline = resultText(await call(captured, "notes_list", { limit: 1 }, ctx));
+	assert.equal(resultText(await call(captured, "notes_list", { limit: 1, before: "" }, ctx)), baseline);
+	for (const before of ["nospace", "not-a-date a.md", "2026-01-01T00:00:00+08:00", "2026-01-01T00:00:00+08:00 ../escape.md"]) {
+		const refusal = resultTextError(await call(captured, "notes_list", { before }, ctx));
+		assert.equal(refusal.code, "invalid_params");
+		assert.match(refusal.message, /`before`/);
+	}
+});
+
 test("notes receipts report resolved identity across scopes", async () => {
 	freshRoot();
 	const session = manager();

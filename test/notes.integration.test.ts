@@ -11,7 +11,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { loadNotesSnapshot } from "../src/boot/snapshot.js";
 import { renderBootBlock } from "../src/boot/render.js";
 import { localIso } from "../src/notes/frontmatter.js";
-import { createNotesStore } from "../src/notes/index.js";
+import { createNotesStore, projectKey } from "../src/notes/index.js";
 import { listNotes, physicalPath, scopeDir } from "./helpers/notes.js";
 import { MAX_READ_WINDOW_CHARS, TOOL_OUTPUT_MAX_BYTES } from "../src/tools/output.js";
 import { notesUpdate } from "../src/tools/notes.js";
@@ -38,6 +38,17 @@ const testEnvironment = installExtensionTestHooks("notesoup-integration");
 function textOf(result: AgentToolResult<unknown>): string {
 	const first = result.content[0];
 	return first && first.type === "text" ? first.text : "";
+}
+
+/** Addresses as rendered at the start of each list row. */
+function listedAddresses(text: string): string[] {
+	return [...text.matchAll(/^- (\S+)/gm)].map(match => match[1]!);
+}
+
+/** The parsed `→ older` recipe, when a list has another page. */
+function olderPage(text: string): Record<string, unknown> | undefined {
+	const match = /→ older: (\{.*\})$/.exec(text.split("\n").at(-1) ?? "");
+	return match ? JSON.parse(match[1]!) as Record<string, unknown> : undefined;
 }
 
 for (const scanFails of [false, true]) {
@@ -102,16 +113,104 @@ test("notes_list browses and searches recent-first snapshots", async () => {
 
 	const listed = resultText(await call(captured, "notes_list", { limit: 2 }, ctx));
 	assert.match(listed, /2 notes\n- unrelated\.md[^\n]*\n- new\.md/);
-	assert.match(listed, /2 more matching notes omitted/);
+	assert.match(listed, /2 more matching notes \| → older: /);
 
 	const searched = resultText(await call(captured, "notes_list", { query: "needle", limit: 2 }, ctx));
 	assert.match(searched, /- new\.md[^\n]*\n  line 1 at offset_chars 0: needle\n- @project\/design\.md/);
 	assert.match(searched, /line 2 at offset_chars 11: The NEEDLE/);
-	assert.match(searched, /1 more matching notes omitted/);
+	assert.match(searched, /1 more matching notes \| → older: /);
 
 	const narrowed = resultText(await call(captured, "notes_list", { glob: "@project/**" }, ctx));
 	assert.match(narrowed, /^1 note\n- @project\/design\.md/);
-	assert.doesNotMatch(narrowed, /more matching notes omitted/);
+	assert.doesNotMatch(narrowed, /more matching notes/);
+});
+
+test("notes_list follows older pages without repeating or skipping notes", async () => {
+	const session = manager();
+	const captured = makeExtension(session);
+	const ctx = context(session);
+	const base = 1_700_000_000_000;
+	const put = (address: string, updated: number) => {
+		const path = physicalPath("session", address, ctx);
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, `---\nscope: session\norigin: self\ncreatedAt: ${localIso(updated - 1000)}\nupdatedAt: ${localIso(updated)}\nlastAccessed: ${localIso(updated)}\naccessCount: 0\n---\n\nneedle`);
+	};
+	put("a.md", base + 10);
+	put("b.md", base + 10);
+	put("c.md", base + 4);
+	put("d.md", base + 2);
+
+	for (const filters of [{}, { query: "needle" }]) {
+		const seen: string[] = [];
+		let page: Record<string, unknown> | undefined = { ...filters, limit: 2 };
+		while (page) {
+			const text = resultText(await call(captured, "notes_list", page, ctx));
+			seen.push(...listedAddresses(text));
+			page = olderPage(text);
+		}
+		assert.deepEqual(seen, ["a.md", "b.md", "c.md", "d.md"], `${filters.query ? "search" : "browse"} pages stay newest-first with no duplicates`);
+	}
+
+	const complete = resultText(await call(captured, "notes_list", {}, ctx));
+	assert.deepEqual(listedAddresses(complete), ["a.md", "b.md", "c.md", "d.md"]);
+	assert.equal(olderPage(complete), undefined, "a single complete page carries no older footer");
+
+	const recipe = olderPage(resultText(await call(captured, "notes_list", { query: "needle", max_matches_per_file: 1, crumpled: false, limit: 2 }, ctx)))!;
+	assert.equal(recipe.query, "needle");
+	assert.equal(recipe.max_matches_per_file, 1);
+	assert.equal(recipe.crumpled, false);
+	assert.equal(recipe.limit, 2);
+	assert.match(String(recipe.before), /^\d{4}-\d{2}-\d{2}T[^ ]+ b\.md$/);
+});
+
+test("notes_list pages named-project addresses that round-trip through before", async () => {
+	const session = manager();
+	const captured = makeExtension(session);
+	const ctx = context(session);
+	const home = process.env.NOTESOUP_HOME!;
+	const base = 1_700_000_000_000;
+	const named = async (name: string, updated: number): Promise<string> => {
+		const repo = join(testEnvironment.cwd, name);
+		mkdirSync(join(repo, ".git"), { recursive: true });
+		const key = projectKey(repo, home);
+		await createNotesStore({ home, projectKey: key, sessionId: "session", agent: "test", model: "test" }).write("@project/decision", "needle");
+		writeFileSync(join(home, "project", key, "decision.md"), `---\nscope: project\norigin: self\ncreatedAt: ${localIso(updated - 1000)}\nupdatedAt: ${localIso(updated)}\nlastAccessed: ${localIso(updated)}\naccessCount: 0\n---\n\nneedle`);
+		return `@projects/${key}/decision.md`;
+	};
+	const newer = await named("paging-newer", base + 20);
+	const older = await named("paging-older", base + 10);
+
+	const seen: string[] = [];
+	let page: Record<string, unknown> | undefined = { glob: "@projects/*/**", limit: 1 };
+	while (page) {
+		const text = resultText(await call(captured, "notes_list", page, ctx));
+		assert.match(text, /^1 note\n/);
+		seen.push(...listedAddresses(text));
+		page = olderPage(text);
+	}
+	assert.deepEqual(seen, [newer, older], "canonical named-project addresses are reused as the cursor");
+});
+
+test("notes_list does not repeat a note edited between older pages", async () => {
+	const session = manager();
+	const captured = makeExtension(session);
+	const ctx = context(session);
+	const base = 1_700_000_000_000;
+	const put = (address: string, updated: number) => {
+		const path = physicalPath("session", address, ctx);
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, `---\nscope: session\norigin: self\ncreatedAt: ${localIso(updated - 1000)}\nupdatedAt: ${localIso(updated)}\nlastAccessed: ${localIso(updated)}\naccessCount: 0\n---\n\nneedle`);
+	};
+	put("newest.md", base + 40);
+	put("second.md", base + 30);
+	put("third.md", base + 20);
+	put("fourth.md", base + 10);
+
+	const first = resultText(await call(captured, "notes_list", { limit: 2 }, ctx));
+	const next = olderPage(first)!;
+	assert.deepEqual(listedAddresses(first), ["newest.md", "second.md"]);
+	await call(captured, "notes_update", { address: "newest.md", edits: [{ oldText: "needle", newText: "changed" }] }, ctx);
+	assert.deepEqual(listedAddresses(resultText(await call(captured, "notes_list", next, ctx))), ["third.md", "fourth.md"]);
 });
 
 test("empty notes queries list scoped notes without fabricated matches", async () => {
@@ -148,7 +247,7 @@ test("notes_list reports omitted files when the wire budget truncates the snapsh
 	const listed = resultText(result);
 	const rows = listed.match(/^- bulk\/note-\d{4}\.md/gm) ?? [];
 	assert.ok(rows.length > 0 && rows.length < total, "the snapshot is cut short instead of overflowing the wire budget");
-	assert.ok(listed.includes(`${total - rows.length} more matching notes omitted`), "omitted rows are named, not silently dropped");
+	assert.ok(listed.includes(`${total - rows.length} more matching notes | → older: `), "omitted rows are named, not silently dropped");
 	assert.equal(rows[0], `- bulk/note-${String(total - 1).padStart(4, "0")}.md`, "the snapshot retains the newest rows first");
 });
 
@@ -365,7 +464,7 @@ test("an over-budget note search match is a marked prefix with an honest line ad
 	const found = resultText(rawFound);
 	assertWithinBudget(rawFound, "oversized search result");
 	assert.match(found, /^1 note\n- search\.md/);
-	assert.match(found, /1 more matching notes omitted/);
+	assert.match(found, /1 more matching notes \| → older: /);
 	const match = /line 1 at offset_chars 500: ([^\n]*) \[truncated\]/.exec(found);
 	assert.ok(match, "the shortened line retains its line and body offset");
 	assert.ok(hugeLine.startsWith(match[1]!), "the match preview is a prefix of the original line");
@@ -399,7 +498,7 @@ for (const [label, padding, cap] of [
 		const raw = await call(captured, "notes_list", { query: "needle", max_matches_per_file: cap }, ctx);
 		assertWithinBudget(raw, label);
 		const found = resultText(raw);
-		assert.doesNotMatch(found, /more matching notes omitted/, "line omissions are separate from omitted pages");
+		assert.doesNotMatch(found, /more matching notes/, "line omissions are separate from omitted pages");
 		const visible = (found.match(/^  line \d+ at offset_chars /gm) ?? []).length;
 		assert.ok(visible > 0 && visible < lines.length);
 		if (cap !== undefined) assert.ok(visible <= cap);
