@@ -134,7 +134,7 @@ test("all single-session recipes preserve the resolved identity, including folde
 	const read = await historyRead.execute({ session: "target", seq: 3 }, ctx);
 	assert.equal(data(read).session, "claude:target-session");
 	assert.match(historyRead.render(read), /^session claude:target-session \| seq 3 \| user/);
-	assert.match(historyRead.render(read), /neighborhood.*"session":"claude:target-session"/);
+	assert.match(historyRead.render(read), /→ history_list: .*"session":"claude:target-session"/);
 });
 
 test("recipes expand a fold at seq 1 and read its neighborhood from the start", async () => {
@@ -153,7 +153,7 @@ test("recipes expand a fold at seq 1 and read its neighborhood from the start", 
 	assert.ok(Check(historyList.parameters, recipe));
 	assert.deepEqual(data(await historyList.execute(recipe, ctx)).items.map((item) => item.seq), [1, 2]);
 	const read = await historyRead.execute({ session: "first-fold", seq: 3 }, ctx);
-	const neighborhood = /neighborhood → `history_list`\((\{[^\n]+\})\)/.exec(historyRead.render(read));
+	const neighborhood = /→ history_list: (\{[^\n]+\})/.exec(historyRead.render(read));
 	assert.ok(neighborhood);
 	const nearby = JSON.parse(neighborhood[1]!);
 	assert.equal(nearby.after, 0);
@@ -358,7 +358,7 @@ test("wildcard queries reach lazy loaders and pre-filtered misses are not errors
 test("query offsets and text continuation retain cross-session identity and Unicode coordinates", async (t) => {
 	const { ctx } = await fixture(t);
 	const result = await historySearch.execute({ session: "pi:pi-one", query: "NEEDLE", roles: ["user"], max_chars_per_item: 3 }, ctx);
-	assert.match(historySearch.render(result), /^=== session pi:pi-one ===\nseq 1 \| user\n\[truncated; from offset 5\]/);
+	assert.match(historySearch.render(result), /^=== session pi:pi-one ===\nseq 1 \| user \| [^|\n]+ \| offset_chars 5\nNEE \[truncated\]/);
 	const page = data(result);
 	const hit = page.items[0]!;
 	assert.ok("seq" in hit);

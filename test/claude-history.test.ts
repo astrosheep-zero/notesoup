@@ -364,7 +364,7 @@ test("Claude helper reports gaps on list/read and re-anchors reset state only wi
 	assert.deepEqual(await dispatch({ op: "history_state", identity, history }), { window: 8 }, "never windows.length - 1");
 	const anchoredRead = await invoke("history_read", { seq: 6 });
 	assert.match(anchoredRead.text, /history is incomplete/);
-	assert.match(anchoredRead.text, /seq 6 \| user\n/);
+	assert.match(anchoredRead.text, /seq 6 \| user(?: \| [^|\n]+)?\n/);
 	rows.push(compact("next", "after"), row("next-boot", "next", "user", bootText(9)), user("latest", "next-boot", "latest"));
 	writeFileSync(transcriptPath, jsonl(rows));
 	history.headUuid = "latest";
@@ -412,13 +412,13 @@ test("Claude gap notices participate in list/read budgets without changing read 
 		return response.text;
 	};
 	const first = await invoke("history_read", { seq: 1, max_chars: 50000 });
-	const offset = Number(/\[truncated; continue at offset_chars=(\d+)\]$/.exec(first)?.[1]);
+	const offset = Number(/\[truncated at \d+\/\d+ chars; continue at offset_chars=(\d+)\]$/.exec(first)?.[1]);
 	assert.ok(offset > 0 && offset < text.length);
-	const firstBody = /\n\n(x+)\n\n\[truncated;/.exec(first)?.[1];
+	const firstBody = /\n\n(x+)\n\n\[truncated at /.exec(first)?.[1];
 	assert.equal(firstBody, text.slice(0, offset), "the footer addresses the first undelivered character, not the decorated text");
 	const rest = await invoke("history_read", { seq: 1, offset_chars: offset, max_chars: 50000 });
 	assert.equal(/\n\n(x+)$/.exec(rest)?.[1], text.slice(offset));
-	assert.doesNotMatch(rest, /\[truncated;/);
+	assert.doesNotMatch(rest, /\[truncated at /);
 	await invoke("history_list", { max_chars_per_item: 50000 });
 });
 

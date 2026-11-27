@@ -388,14 +388,14 @@ test("an over-budget note is delivered as a bounded prefix and resumed by next_o
 	assert.equal(first.content.length, 12000, "the default window is the full requested count");
 	assert.deepEqual(Object.keys(resultData<NotesReadData>(rawFirst)).sort(), ["address", "metadata", "next_offset_chars", "text", "total_chars", "warnings"], "read fields are flat");
 	assert.equal("access_count" in resultData<NotesReadData>(rawFirst).metadata, false, "access bookkeeping stays in storage");
-	assert.equal(textOf(rawFirst).endsWith(`\n\n[truncated; continue at offset_chars=${first.next_offset_chars}]`), true, "the footer names the resume cursor");
+	assert.equal(textOf(rawFirst).endsWith(`\n\n[truncated at ${first.next_offset_chars}/${resultData<NotesReadData>(rawFirst).total_chars} chars; continue at offset_chars=${first.next_offset_chars}]`), true, "the footer states the delivered position and the resume cursor");
 
 	// Asking for the largest legal window still cannot exceed the byte budget.
 	const rawWide = await call(captured, "notes_read", { address: "huge.md", max_chars: MAX_READ_WINDOW_CHARS }, ctx);
 	assertWithinBudget(rawWide, "widest requested window");
 	const wide = resultRead(rawWide);
 	assert.ok(Array.from(wide.content).length < MAX_READ_WINDOW_CHARS, "the widest request is cut short");
-	assert.match(textOf(rawWide), /\[truncated; continue at offset_chars=\d+\]$/, "a byte-stopped window still says where to continue");
+	assert.match(textOf(rawWide), /\[truncated at \d+\/\d+ chars; continue at offset_chars=\d+\]$/, "a byte-stopped window still says where to continue");
 
 	// Following the cursor reconstructs the body by plain concatenation.
 	const parts = [first.content];

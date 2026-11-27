@@ -217,7 +217,7 @@ test("bundled Codex MCP reads another harness and wildcard results retain their 
 	assert.match(plainText(read), /^session pi:foreign-pi \| seq 1 \| user/);
 	const list = await call(client, { name: "history_search", arguments: { session: "*", query: "needle" }, _meta: metaFor(ROOT, ROOT) });
 	assert.equal(list.isError, undefined, textOf(list));
-	assert.match(plainText(list), new RegExp(`=== session codex:${ROOT} ===\nseq`));
+	assert.match(plainText(list), new RegExp(`=== session codex:${ROOT} ===\\nseq`));
 	assert.match(plainText(list), /=== session pi:foreign-pi ===\nseq/);
 	assert.doesNotMatch(plainText(list), /→ more (older|newer)/);
 	const limited = await call(client, { name: "history_search", arguments: { session: "*", query: "needle", limit: 1 }, _meta: metaFor(ROOT, ROOT) });
@@ -352,8 +352,8 @@ test("history tools serve root and child native ancestry, and refuse stale nativ
 	const meta = metaFor(ROOT, ROOT, "gpt-5.1-codex", W1);
 	const page = await call(client, { name: "history_list", arguments: {}, _meta: meta });
 	assert.equal(page.isError, undefined);
-	assert.match(textOf(page), /seq 2 \| user\nroot before/);
-	assert.match(textOf(page), /seq 4 \| user\nroot after/);
+	assert.match(textOf(page), /seq 2 \| user(?: \| [^|\n]+)?\nroot before/);
+	assert.match(textOf(page), /seq 4 \| user(?: \| [^|\n]+)?\nroot after/);
 	const read = await call(client, { name: "history_read", arguments: { seq: 4 }, _meta: meta });
 	assert.match(textOf(read), /root after/);
 
@@ -367,7 +367,7 @@ test("history tools serve root and child native ancestry, and refuse stale nativ
 	assert.equal(errorCode(invalidFilter), "invalid_params");
 	const childHistory = await call(client, { name: "history_list", arguments: {}, _meta: metaFor(CHILD, ROOT) });
 	assert.equal(childHistory.isError, undefined);
-	assert.match(textOf(childHistory), /^seq 2 \| user\nchild task$/);
+	assert.match(textOf(childHistory), /^seq 2 \| user(?: \| [^|\n]+)?\nchild task$/);
 	assert.doesNotMatch(textOf(childHistory), /root before|root after/);
 
 	const other = join(dirname(f.transcript), nativeName("019a0000-0000-7000-8000-000000000077"));

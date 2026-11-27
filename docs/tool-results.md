@@ -40,10 +40,10 @@ Positions count Unicode code points, not UTF-16 units or UTF-8 bytes. The return
 
 Repeated note reads observe the current file; this is not a retained snapshot service. A concurrent body edit can change positions. History reflects the active branch and recorded facts, including a result that may arrive after a pending call was first observed.
 
-Text rendering puts identity and relevant metadata above the payload. Only an incomplete read receives a continuation suffix, which says where to continue and nothing about why the window stopped:
+Text rendering puts identity and relevant metadata above the payload. Only an incomplete read receives a continuation suffix, which states how much of the document was delivered and where to resume:
 
 ```text
-[truncated; continue at offset_chars=12000]
+[truncated at 12000/45000 chars; continue at offset_chars=12000]
 ```
 
 The suffix and presentation header are never part of `text`, search offsets or total character counts. At the end there is no completion footer.
@@ -52,7 +52,7 @@ The suffix and presentation header are never part of `text`, search offsets or t
 
 The native adapter allocates seqs from session append order, selects the active branch and decodes facts. Shared history pairs calls and results without allocating a second transcript. A paired execution is addressed by its call seq. Its result's raw slot is not a public event address; list/search provide the canonical seq. Unpaired results remain independently addressable. Inactive-branch addresses are not readable.
 
-Seqs address events across the whole session, including earlier windows. With `session` omitted, headers use `seq <seq> | <role>`; the boot window tree supplies seq ranges for narrowing `history_list` with `after` and `before`. With an explicit selector, `history_list` and `history_search` print `=== session <harness>:<id> ===` once above that session's rows, `history_read` uses `session <harness>:<id> | seq <seq> | <role>`, and all paging/expand/neighborhood recipes carry that same identity. Wildcard selectors in `history_search` accept `since` / `until` time bounds and report whether more results may exist beyond the page. See [cross-session history](history-sessions.md) for discovery, representative selection and refusal rules.
+Seqs address events across the whole session, including earlier windows. With `session` omitted, headers use `seq <seq> | <role>` plus the event's local ISO timestamp when recorded (`seq <seq> | <role> | <timestamp>`); the boot window tree supplies seq ranges for narrowing `history_list` with `after` and `before`. With an explicit selector, `history_list` and `history_search` print `=== session <harness>:<id> ===` once above that session's rows, `history_read` uses `session <harness>:<id> | seq <seq> | <role> | <timestamp>`, and all paging/expand/neighborhood recipes carry that same identity. Untimed events omit the timestamp segment. Wildcard selectors in `history_search` accept `since` / `until` time bounds and report whether more results may exist beyond the page. See [cross-session history](history-sessions.md) for discovery, representative selection and refusal rules.
 
 Tool event headers expose the tool name, status and, when recorded, truncation and full output path; a truncated run is named even when the host recorded no path, and the full text path is named only when it exists. `history_read` also reports nested-call counts and completeness; a page row does not. Full arguments and nested-call records live only in the searchable/readable document, without duplicating the document.
 
@@ -85,8 +85,7 @@ A read that cannot deliver a single advancing character refuses with `output_too
 than returning an empty window. A concurrent change to the source can invalidate a previously
 observed offset.
 
-A shortened note search match ends with ` [truncated]`; history previews also explicitly
-indicate truncation and the starting offset. The markers are not part of either source document.
+A shortened note search match ends with ` [truncated]`; a shortened history preview appends the same ` [truncated]` and names its starting character position as ` | offset_chars <N>` on the header line. The markers are not part of either source document.
 
 Narrowing helps only when a parameter actually reduces the selection. A read whose own metadata
 or header overflows cannot be repaired by narrowing a list or search.
@@ -97,8 +96,8 @@ refer to the same slice.
 ### History
 
 - `history_list` browses a single timeline, in ascending seq order. `after` and `before` are exclusive integer seqs. With `after`, page forward (`after: 0` starts at the beginning); otherwise take the newest eligible events. Follow `→ older` or `→ newer` to keep paging with the same options. Without `roles`, tool/context runs fold and don't count against `limit`; use `→ expand` to see them.
-- `history_search` finds literal, case-insensitive text (a list means any match), including tool arguments and output. Search one session or a wildcard such as `*`. Omit `query` for one representative event per session. Use exclusive ISO 8601 `since` / `until` bounds (UTC without an offset); without `since` take the newest matches. `context: N` adds visible neighbors on either side of a hit, even outside its filters, without consuming `limit`. If more results exist, narrow the time range, query, roles or session pattern.
-- `history_read` opens one event using `seq`, the session shown above it if any, and the preview offset if shown. Follow `offset_chars` to continue a long read. Concatenate text slices without headers or footers before parsing any recorded arguments.
+- `history_search` finds literal, case-insensitive text (a list means any match), including tool arguments and output. Search one session or a wildcard such as `*`. Omit `query` for one representative event per session. Use exclusive ISO 8601 `since` / `until` bounds (local time without an offset); without `since` take the newest matches. `context: N` adds visible neighbors on either side of a hit, even outside its filters, without consuming `limit`. If more results exist, narrow the time range, query, roles or session pattern.
+- `history_read` opens one event using `seq`, the session shown above it if any, and the header's `offset_chars` if shown. Follow `offset_chars` to continue a long read. Concatenate text slices without headers or footers before parsing any recorded arguments.
 
 Both list and search default to 20 events or hits/sessions, with a 32 KiB UTF-8 text limit including session headings, notices and footers. Limit previews with `max_chars_per_item`; if a page cannot fit, narrow your request or read a single event.
 

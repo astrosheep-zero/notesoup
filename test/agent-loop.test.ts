@@ -452,7 +452,7 @@ text({ marker: "TYPED_SMOKE", body: read.text, error: refused.code });
 			if (request === 2) return assistant(fixture, [{ type: "toolCall", id: "structured-history-smoke", name: "codemode", arguments: { code: `
 const page = await tools.history_list({ roles: ["tool"] });
 if (typeof page !== "string") throw new Error("history list must be text");
-const parent = /seq (\\d+) \\| tool\\ntool codemode/.exec(page);
+const parent = /seq (\\d+) \\| tool(?: \\| [^|\\n]+)?\\ntool codemode/.exec(page);
 if (!parent) throw new Error("missing codemode parent");
 const read = await tools.history_read({ seq: Number(parent[1]) });
 if (typeof read !== "string" || !read.includes("tool codemode")) throw new Error("missing tool summary");

@@ -54,7 +54,7 @@ test("dsh registered tools query other DSH sessions and foreign Pi files through
 	const listed = await invoke("history_search", { session: "dsh:tar", query: "needle" });
 	assert.equal(listed.isError, false, JSON.stringify(listed));
 	assert.equal(typeof listed.value, "string");
-	const header = /^=== session dsh:target ===\nseq (\d+) \| user$/m.exec(listed.value as string);
+	const header = /^=== session dsh:target ===\nseq (\d+) \| user(?: \|[^\n]*)?$/m.exec(listed.value as string);
 	assert.ok(header);
 	const read = await invoke("history_read", { session: "dsh:target", seq: Number(header[1]) });
 	assert.equal(read.isError, false);
@@ -165,7 +165,7 @@ test("dsh native fork rebinds boot and notes tools to the child without changing
 	assert.equal(history.isError, false);
 	if (!history.isError) {
 		assert.match(history.value as string, /inherited conversation before reset/);
-		assert.equal(((history.value as string).match(/^seq \d+ \| user$/gm) ?? []).length, 1);
+		assert.equal(((history.value as string).match(/^seq \d+ \| user(?: \| [^|\n]+)?$/gm) ?? []).length, 1);
 	}
 	await run(child, "continue in child");
 	assert.ok(system(mock.requests.at(-1)!).includes(snapshot.boot));
@@ -383,13 +383,13 @@ test("dsh explicit resets survive auto:false; shared tool reads and expected err
 		assert.equal(typeof list.value, "string");
 		const text = list.value as string;
 		assert.match(text, /keep raw history/);
-		const headers = [...text.matchAll(/^seq (\d+) \| user$/gm)];
+		const headers = [...text.matchAll(/^seq (\d+) \| user(?: \| [^|\n]+)?$/gm)];
 		assert.equal(headers.length, 1);
 		const read = await call("history_read", { seq: Number(headers[0]![1]), offset_chars: 5, max_chars: 3 });
 		assert.equal(read.isError, false);
 		if (!read.isError) {
 			assert.equal(typeof read.value, "string");
-			assert.match(read.value as string, /\n\nraw\n\n\[truncated;/);
+			assert.match(read.value as string, /\n\nraw\n\n\[truncated at \d+\/\d+ chars; continue at offset_chars=8\]/);
 		}
 	}
 	const invalidHistory = await call("history_list", { limit: 0 });

@@ -22,7 +22,7 @@ history_search({ session: "codex:*", query: "migration", roles: ["tool"], since:
 
 - A query matches literal text, case-insensitively; a list matches any of its terms. All roles are searched by default, including tool arguments and output. `context: N` adds up to N neighboring visible events on either side of a hit, even outside the hit's filters. Neighbors are marked `search context`, and don't count toward `limit`.
 - An omitted or empty query returns one representative event per session, preferring the first visible user prompt, then the latest assistant event, then the latest visible event. With `roles`, it returns the latest matching event. Role/time filters apply before choosing representatives; `context` is ignored. Wildcard overviews consider most recently modified sessions first (least recently modified first with `since`).
-- `since` and `until` are exclusive ISO 8601 times (UTC without an offset). Untimed events are excluded by time bounds. `limit` counts from the newest end, or oldest end with `since`; default 20. Results are grouped by session, with seqs ascending inside each group. If more results are available, narrow by time, role, query or session pattern.
+- `since` and `until` are exclusive ISO 8601 times (local time without an offset). Untimed events are excluded by time bounds. `limit` counts from the newest end, or oldest end with `since`; default 20. Results are grouped by session, with seqs ascending inside each group. If more results are available, narrow by time, role, query or session pattern.
 - Only `history_search` accepts wildcard session patterns: `*` covers all available sessions, `pi:*` restricts to Pi, and `claude:prefix*` narrows the ID. All characters except `*` are literal.
 
 ## Read one event
@@ -31,7 +31,7 @@ history_search({ session: "codex:*", query: "migration", roles: ["tool"], since:
 history_read({ session: "claude:full-session-id", seq: 42, offset_chars: 120 })
 ```
 
-An explicit session is shown as `=== session <harness>:<full-id> ===` above list/search rows. Copy that full ID and the event's seq into `history_read`. If a preview says `[truncated; from offset N]`, use `offset_chars: N` to open that passage. Follow the continuation for more text. Without a session heading, omit `session` to read the current session. Seqs are local to a session.
+An explicit session is shown as `=== session <harness>:<full-id> ===` above list/search rows. Copy that full ID and the event's seq into `history_read`. If a preview header shows ` | offset_chars N`, use `offset_chars: N` to open that passage; a shortened preview ends with ` [truncated]`. Follow the continuation for more text. Without a session heading, omit `session` to read the current session. Seqs are local to a session.
 
 All three tools accept a full ID or unique prefix, optionally qualified by `pi:`, `claude:`, `codex:` or `dsh:`. Exact IDs take precedence over prefixes. An unqualified ID checks the current harness first. If no match or several matches are found, use a longer or harness-qualified ID. List/read reject wildcards. The three tools return plain text bounded to 32 KiB including notices and footers.
 

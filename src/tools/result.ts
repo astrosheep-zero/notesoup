@@ -50,7 +50,7 @@ export type TextWindow = Static<typeof TextWindowSchema>;
  * because `readTextWindow` already owns the defaults.
  */
 export const TextWindowRequestSchema = {
-	offset_chars: Type.Optional(Type.Integer({ description: "Where on the page to start reading; negative counts from the end." })),
+	offset_chars: Type.Optional(Type.Integer({ description: "Character offset to start reading (negative counts from the end)." })),
 	max_chars: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_READ_WINDOW_CHARS, description: "How much to read at once." })),
 };
 
@@ -97,7 +97,7 @@ export function readTextWindow<T>(
 /** The continuation line never becomes part of `window.text`, and a complete window has none. */
 export function renderTextWindow(window: TextWindow): string {
 	const next = window.next_offset_chars;
-	return next === null ? window.text : `${window.text}\n\n[truncated; continue at offset_chars=${next}]`;
+	return next === null ? window.text : `${window.text}\n\n[truncated at ${next}/${window.total_chars} chars; continue at offset_chars=${next}]`;
 }
 
 /** One outcome in, model-facing text out. */

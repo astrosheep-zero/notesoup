@@ -4,6 +4,7 @@ import { HISTORY_PREVIEW_CHARS, MAX_READ_WINDOW_CHARS, TOOL_OUTPUT_LIMIT } from 
 import { failure, success, type Outcome } from "../result.js";
 import { fitsText, readTextWindow, renderOutcome, renderTextWindow, TextWindowRequestSchema, type TextWindow, type Operation } from "./result.js";
 import { historyRoles, parseIsoTimestamp, searchQuery } from "./schema.js";
+import { localIso } from "../notes/frontmatter.js";
 import { InvalidQueryError, searchQueries } from "../text-match.js";
 import { CorpusCollector, selectPage, type HistoryPage, type HistoryPageResult, type HistorySelection } from "../history/query.js";
 import { currentHistory, loadHistoryRepresentative, loadHistorySession, loadHistorySummary, matchesSession, parseSessionSelector, resolveSession, resolveSummaryForSelection, sessionIdentity, type HistoryContext, type HistorySession, type SessionSelector } from "../history/corpus.js";
@@ -38,8 +39,10 @@ type HistoryReadData = ToolSummary & TextWindow & {
 
 /* ------------------------------------------------------------------ rendering */
 
-function header(item: { session?: string; seq: number; role: string }): string {
-	return `${item.session === undefined ? "" : `session ${item.session} | `}seq ${item.seq} | ${item.role}`;
+function header(item: { session?: string; seq: number; role: string; created_at?: string | null }): string {
+	const atMs = item.created_at ? Date.parse(item.created_at) : NaN;
+	const at = Number.isFinite(atMs) ? localIso(atMs) : undefined;
+	return [item.session === undefined ? undefined : `session ${item.session}`, `seq ${item.seq}`, item.role, ...(at === undefined ? [] : [at])].filter(Boolean).join(" | ");
 }
 
 function toolHeader(item: { role: string; tool?: string; tool_status?: string; output_truncated?: true; full_output_path?: string; nested_calls?: { call_count: number; complete: boolean } }): string | undefined {
@@ -54,9 +57,10 @@ function toolHeader(item: { role: string; tool?: string; tool_status?: string; o
 
 function renderPageItem(item: HistoryPageItem): string {
 	const tool = toolHeader(item);
-	const lines = [header({ seq: item.seq, role: item.role }) + (item.context ? " | search context" : ""), ...(tool ? [tool] : [])];
-	if (item.truncated) lines.push(`[truncated; from offset ${item.offset_chars ?? 0}]`);
-	lines.push(item.content);
+	const offset = (item.offset_chars ?? 0) > 0 ? ` | offset_chars ${item.offset_chars}` : "";
+	// The session banner already names the session above its rows; per-row identity stays local.
+	const lines = [header({ seq: item.seq, role: item.role, created_at: item.created_at }) + offset + (item.context ? " | search context" : ""), ...(tool ? [tool] : [])];
+	lines.push(item.truncated ? (item.content ? `${item.content} [truncated]` : "[truncated]") : item.content);
 	return lines.join("\n");
 }
 
@@ -93,7 +97,7 @@ function renderSearchPage(page: SearchPage): string {
 
 function renderRead(data: HistoryReadData): string {
 	const tool = toolHeader(data);
-	const neighborhood = `neighborhood → \`history_list\`(${JSON.stringify({ session: data.session, after: Math.max(0, data.seq - 10), before: data.seq + 10 })})`;
+	const neighborhood = `→ history_list: ${JSON.stringify({ session: data.session, after: Math.max(0, data.seq - 10), before: data.seq + 10 })}`;
 	return (data.notice ?? "") + [header(data), ...(tool ? [tool] : []), neighborhood, "", data.total_chars === 0 ? "No visible text recorded for this event." : renderTextWindow(data)].join("\n");
 }
 
@@ -161,7 +165,7 @@ export const historyList: Operation<typeof historyListParameters, TimelinePage, 
 
 /* ------------------------------------------------------------------ history_search */
 
-const timeBound = (description: string) => Type.Optional(Type.String({ description: `${description} ISO 8601 (UTC if no offset).` }));
+const timeBound = (description: string) => Type.Optional(Type.String({ description: `${description} ISO 8601 (local time if no offset).` }));
 export const historySearchParameters = Type.Object({
 	session: sessionParameter("Session ID, prefix, or wildcard pattern (e.g. * or pi:*). Omit for the current session."),
 	query: Type.Optional(searchQuery("Case-insensitive literal text, or a list (any match). Omit or leave empty for one representative event per session.")),

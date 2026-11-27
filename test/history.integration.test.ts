@@ -189,7 +189,7 @@ test("history_search merges visible neighbors outside hit filters without consum
 		["setup", true], ["needle one", false], ["shared reply", true], ["needle two", false], ["follow-up", true],
 	]);
 	assert.match(historySearch.render(result), /→ more newer results: narrow with since\/until/);
-	assert.match(historySearch.render(result), /seq 3 \| assistant \| search context/);
+	assert.match(historySearch.render(result), /seq 3 \| assistant \| [^|\n]+ \| search context/);
 	assert.doesNotMatch(historySearch.render(result), /=== session/);
 });
 
@@ -340,7 +340,7 @@ test("escape-heavy history fits by rendered UTF-8 bytes, not JSON bytes", async 
 	assert.ok(Buffer.byteLength(JSON.stringify(read.data), "utf8") > TOOL_OUTPUT_MAX_BYTES);
 });
 
-test("since and until accept exclusive ISO 8601 times and default to UTC", async () => {
+test("since and until accept exclusive ISO 8601 times, reading offset-less values as host local time", async () => {
 	const items: DecodedHistoryItem[] = [
 		{ seq: 1, windowId: "w1", role: "user", text: "first needle", createdAt: "2026-10-10T00:00:00.000Z" },
 		{ seq: 2, windowId: "w1", role: "assistant", text: "second", createdAt: "2026-10-10T06:00:00.000Z" },
@@ -354,9 +354,17 @@ test("since and until accept exclusive ISO 8601 times and default to UTC", async
 		assert.equal(outcome.ok, true, JSON.stringify(outcome));
 		return outcome.ok ? outcome.data.items.map((item) => item.seq) : [];
 	};
+	const all = ["first", "second", "third", "fourth", "fifth"];
+	const after = (at: number): number[] => items.filter((item) => item.createdAt !== undefined && Date.parse(item.createdAt) > at).map((item) => item.seq);
 
-	assert.deepEqual(await selected({ query: ["first", "second", "third", "fourth", "fifth"], since: "2026-10-10T06:00", limit: 1 }), [3]);
-	assert.deepEqual(await selected({ query: ["first", "second", "third", "fourth", "fifth"], since: "2026-10-10", until: "2026-10-10T18:00Z" }), [2, 3]);
+	// No offset means the host wall clock, so the expectation follows the local date constructor.
+	assert.deepEqual(await selected({ query: all, since: "2026-10-09T23:00" }), after(new Date(2026, 9, 9, 23, 0).getTime()));
+	assert.deepEqual(await selected({ query: all, limit: 1, since: "2026-10-10T06:00" }), after(new Date(2026, 9, 10, 6, 0).getTime()).slice(0, 1));
+
+	// An explicit offset fixes the instant regardless of the host timezone.
+	assert.deepEqual(await selected({ query: all, since: "2026-10-10T06:00Z" }), [3, 4]);
+	assert.deepEqual(await selected({ query: all, since: "2026-10-10T14:00:00+08:00" }), [3, 4]);
+	assert.deepEqual(await selected({ query: all, since: "2026-10-09T00:00:00Z", until: "2026-10-10T06:00Z" }), [1]);
 	const malformed = await historySearch.execute({ since: "yesterday" }, projection);
 	assert.ok(!malformed.ok);
 	assert.match(malformed.error.message, /since.*"yesterday"/);
@@ -624,7 +632,42 @@ test("list renders paging and fold recipes across resets, and read renders a nei
 	appendText(session, "user", "needle read target");
 	const hits = (await searchData(session, { query: "needle read target" }));
 	const read = await call(captured, "history_read", { seq: hits.items[0]!.seq }, ctx);
-	assert.match(rendered(read), /neighborhood → `history_list`\(\{"after":\d+,"before":\d+\}\)/, "a read prints the call for surrounding events");
+	assert.match(rendered(read), /→ history_list: \{"after":\d+,"before":\d+\}/, "a read prints the call for surrounding events");
+});
+
+test("history headers carry local ISO timestamps, and preview markers stay inline", async () => {
+	const windowId = "w1";
+	const at = new Date(2026, 10, 27, 13, 40, 5, 250).toISOString();
+	const items: DecodedHistoryItem[] = [
+		{ seq: 1, windowId, role: "user", text: "timed needle", createdAt: at },
+		{ seq: 2, windowId, role: "assistant", text: "reply without airtime", createdAt: undefined },
+	];
+	const projection = projectHistory([{ windowId, items }], 2, new Set([1, 2]));
+	const stamp = "2026-11-27T13:40:05\\.250[+-]\\d{2}:\\d{2}";
+
+	const listed = await historyList.execute({}, projection);
+	assert.ok(listed.ok);
+	assert.match(historyList.render(listed), new RegExp(`^seq 1 \\| user \\| ${stamp}\\ntimed needle`), "a timed row prints the local wall clock");
+	assert.match(historyList.render(listed), /\nseq 2 \| assistant\nreply without airtime$/, "an untimed row ends at the role");
+
+	const read = await historyRead.execute({ seq: 1 }, projection);
+	assert.match(historyRead.render(read), new RegExp(`^seq 1 \\| user \\| ${stamp}\\n→ history_list: \\{"after":0,"before":11\\}`), "a read prints its header and a list recipe");
+	const untimedRead = await historyRead.execute({ seq: 2 }, projection);
+	assert.match(historyRead.render(untimedRead), /^seq 2 \| assistant\n→ history_list: /);
+
+	// A search match names its start on the header line and marks the cut on the content line.
+	const hit = await historySearch.execute({ query: "needle", max_chars_per_item: 5 }, projection);
+	assert.ok(hit.ok);
+	assert.match(historySearch.render(hit), new RegExp(`^seq 1 \\| user \\| ${stamp} \\| offset_chars 6\\nneedl \\[truncated\\]$`), "a match preview names its start and marks the cut");
+
+	// A match at the document start still prints no offset marker.
+	const fromStart = await historySearch.execute({ query: "timed", max_chars_per_item: 5 }, projection);
+	assert.ok(fromStart.ok);
+	assert.match(historySearch.render(fromStart), new RegExp(`^seq 1 \\| user \\| ${stamp}\\ntimed \\[truncated\\]$`), "a zero offset stays off the header");
+
+	const zeroList = await historyList.execute({ max_chars_per_item: 5 }, projection);
+	assert.ok(zeroList.ok);
+	assert.doesNotMatch(historyList.render(zeroList), /offset_chars 0/, "a zero offset is not printed");
 });
 
 test("compaction summary becomes context and is folded in the default list", async () => {
@@ -746,7 +789,7 @@ test("history_read paginates one document with an accurate limit and a bounded b
 	assert.equal(read.next_offset_chars !== null, true);
 	const text = full.content[0]!;
 	assert.equal(text.type === "text" && text.text.includes("READ WINDOW"), false, "no READ WINDOW block survives");
-	assert.match(text.type === "text" ? text.text : "", /\[truncated; continue at offset_chars=\d+\]$/, "a byte-capped window states where to continue");
+	assert.match(text.type === "text" ? text.text : "", /\[truncated at \d+\/\d+ chars; continue at offset_chars=\d+\]$/, "a byte-capped window states delivered/total and where to continue");
 
 	const next = (await readData(session, { seq, offset_chars: read.next_offset_chars!, max_chars: 50_000 }));
 	assert.equal(read.text + next.text, content.slice(0, read.text.length + next.text.length));
@@ -755,7 +798,7 @@ test("history_read paginates one document with an accurate limit and a bounded b
 	const limited = (await readData(session, { seq, max_chars: 10 }));
 	assert.equal(limited.text, "z".repeat(10));
 	const limitedText = (await call(captured, "history_read", { seq, max_chars: 10 }, ctx)).content[0]!;
-	const limitedSuffix = "\n\n[truncated; continue at offset_chars=10]";
+	const limitedSuffix = `\n\n[truncated at 10/${content.length} chars; continue at offset_chars=10]`;
 	assert.equal(limitedText.type === "text" && limitedText.text.endsWith(limitedSuffix), true, "a count-limited window states where to resume");
 
 	const tail = (await readData(session, { seq, offset_chars: -10 }));

@@ -14,7 +14,7 @@ import type { NotesIdentity } from "../src/notes/identity.js";
 import { notesWrite, notesUpdate, notesRead } from "../src/tools/notes.js";
 import { notesToolContext } from "../src/tools/notes-context.js";
 import { historyList, historySearch, historyRead } from "../src/tools/history.js";
-import { historyRoles } from "../src/tools/schema.js";
+import { historyRoles, parseIsoTimestamp } from "../src/tools/schema.js";
 import { MAX_READ_WINDOW_CHARS, TOOL_OUTPUT_MAX_BYTES } from "../src/tools/output.js";
 import { ERROR_MESSAGE_MAX_CHARS, failure, success, type OperationError, type Outcome } from "../src/result.js";
 import {
@@ -77,12 +77,12 @@ test("the shared result module bounds both surfaces and resumes by offset", () =
 	const text = `${"a".repeat(120)}😀${"b".repeat(30)}`;
 	const chars = Array.from(text);
 
-	// The requested count stops the read, and the footer says only where to continue.
+	// The requested count stops the read, and the footer states delivered/total and where to continue.
 	const first = data(read(text, 0, 10));
 	assert.equal(first.window.text, chars.slice(0, 10).join(""));
 	assert.equal(first.window.next_offset_chars, 10);
 	assert.equal(first.window.total_chars, chars.length);
-	assert.match(renderData(success(first)), /\[truncated; continue at offset_chars=10\]$/);
+	assert.match(renderData(success(first)), /\[truncated at 10\/151 chars; continue at offset_chars=10\]$/);
 
 	// Concatenating windows by their cursors reproduces the source, marker-free.
 	const second = data(read(text, first.window.next_offset_chars ?? 0, 10));
@@ -104,7 +104,7 @@ test("the shared result module bounds both surfaces and resumes by offset", () =
 	assert.ok(Buffer.byteLength(renderData(success(capped)), "utf8") <= TOOL_OUTPUT_MAX_BYTES, "the model text fits");
 	assert.ok(Buffer.byteLength(JSON.stringify(wireResult(success(capped))), "utf8") <= TOOL_OUTPUT_MAX_BYTES, "the structured outcome fits");
 	assert.equal(capped.window.text, huge.slice(0, cappedEnd), "the delivered slice is a verbatim prefix");
-	assert.match(renderData(success(capped)), new RegExp(`\\[truncated; continue at offset_chars=${cappedEnd}\\]$`));
+	assert.match(renderData(success(capped)), new RegExp(`\\[truncated at ${cappedEnd}/${capped.window.total_chars} chars; continue at offset_chars=${cappedEnd}\\]$`));
 
 	// Code points, not UTF-16 units.
 	const emoji = data(read("😀😀😀", 1, 1));
@@ -306,6 +306,24 @@ test("shared history operations read typed events through the addresses the adap
 
 	assert.match(refusal(await historyRead.execute({ seq: 9_999 }, projection)).message, /9,?999/, "an unknown address is refused by name");
 	assert.equal(data(await historyRead.execute({ seq: 3 }, projection)).seq, 2, "a paired result address resolves to its call event");
+});
+
+test("ISO 8601 parameters without an offset mean host local time", () => {
+	// Date and clock fields without an offset are read on the host clock, like the notes store does.
+	assert.equal(parseIsoTimestamp("2026-11-27"), new Date(2026, 10, 27).getTime());
+	assert.equal(parseIsoTimestamp("2026-11-27T13:40"), new Date(2026, 10, 27, 13, 40).getTime());
+	assert.equal(parseIsoTimestamp("2026-11-27T13:40:05"), new Date(2026, 10, 27, 13, 40, 5).getTime());
+	assert.equal(parseIsoTimestamp("2026-11-27T13:40:05.2509"), new Date(2026, 10, 27, 13, 40, 5, 250).getTime(), "fractional seconds truncate to milliseconds");
+	assert.equal(parseIsoTimestamp("0099-01-01"), new Date("0099-01-01T00:00:00").getTime(), "years below 100 keep their literal value");
+
+	// Explicit offsets fix the instant.
+	assert.equal(parseIsoTimestamp("2026-11-27T13:40:05Z"), Date.UTC(2026, 10, 27, 13, 40, 5));
+	assert.equal(parseIsoTimestamp("2026-11-27T13:40:05+08:00"), Date.UTC(2026, 10, 27, 5, 40, 5));
+	assert.equal(parseIsoTimestamp("2026-11-27T13:40:05-0530"), Date.UTC(2026, 10, 27, 19, 10, 5));
+
+	for (const invalid of ["2026-02-30", "2026-13-01", "2026-11-27T25:00", "2026-11-27T13:60", "2026-11-27T13:40:60", "yesterday", "2026-11-27 13:40", "2026-11-27T13", "2026-11-27T13:40:05 Z", ""]) {
+		assert.equal(parseIsoTimestamp(invalid), undefined, `${JSON.stringify(invalid)} is refused`);
+	}
 });
 
 test("the role filter uses the four public history roles", () => {
