@@ -433,7 +433,7 @@ test("real Pi codemode receives strings except structured notes_read, including 
 	fixture = await openFixture({
 		codemode: true,
 		compactionEnabled: false,
-		tools: ["codemode", "notes_write", "notes_read", "notes_list", "history_list", "history_read"],
+		tools: ["codemode", "notes_write", "notes_read", "notes_list", "history_list", "history_read", "history_search"],
 		script: (request) => {
 			if (request === 1) return assistant(fixture, [{ type: "toolCall", id: "structured-smoke", name: "codemode", arguments: { code: `
 const written = await tools.notes_write({ address: "smoke.md", content: "A😀界Z" });

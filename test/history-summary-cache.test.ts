@@ -12,7 +12,7 @@ import { offlineClaudeHistoryFromFile, offlineClaudeHistoryFromJsonl } from "../
 import { cachedSessionRepresentative, HISTORY_SUMMARY_CACHE_TTL_MS, historySummaryCacheRoot, pruneHistorySummaryCache } from "../src/history/summary-cache.js";
 import { projectHistory, type HistoryProjection } from "../src/history/history.js";
 import type { HistoryContext, HistoryCorpus } from "../src/history/corpus.js";
-import { historyList, historyRead } from "../src/tools/history.js";
+import { historySearch, historyRead } from "../src/tools/history.js";
 import type { Outcome } from "../src/result.js";
 
 const AT = "2026-10-06T01:02:03.000Z";
@@ -73,9 +73,9 @@ test("a fresh corpus reuses a strict representative without reading the body, pr
 	await f.put(f.piPath, piText(text));
 	const reads = transcriptReads(t, [f.piPath]);
 	const before = await fs.stat(f.piPath);
-	const cold = data(await historyList.execute({ session: "pi:*", max_chars_per_item: 5 }, f.context()));
+	const cold = data(await historySearch.execute({ session: "pi:*", max_chars_per_item: 5 }, f.context()));
 	assert.equal(reads.length, 1);
-	const warm = data(await historyList.execute({ session: "pi:*", max_chars_per_item: 16000 }, f.context()));
+	const warm = data(await historySearch.execute({ session: "pi:*", max_chars_per_item: 16000 }, f.context()));
 	assert.equal(reads.length, 1, "a new corpus must read only the cache, not the transcript");
 	assert.equal(warm.items.length, 1);
 	const item = warm.items[0]!;
@@ -101,14 +101,14 @@ test("empty and tool-only sessions cache strict selection, full documents and ne
 	await f.put(f.piPath, jsonl([header]));
 	const reads = transcriptReads(t, [f.piPath]);
 	const params = { session: "pi:*", max_chars_per_item: 16000 };
-	assert.equal(data(await historyList.execute(params, f.context())).items.length, 0);
-	assert.equal(data(await historyList.execute(params, f.context())).items.length, 0);
+	assert.equal(data(await historySearch.execute(params, f.context())).items.length, 0);
+	assert.equal(data(await historySearch.execute(params, f.context())).items.length, 0);
 	assert.equal(reads.length, 1);
 	await fs.writeFile(f.piPath, jsonl([header, { type: "message", id: "tool", parentId: null, timestamp: AT, message: { role: "toolResult", toolName: "delegate", content: "😀 full output", nestedCalls: { complete: true, calls: [{ id: "nested", name: "read", status: "ok", arguments: { path: "精确.json" }, durationMs: 7 }] } } }]));
-	const cold = await historyList.execute(params, f.context());
-	assert.match(historyList.render(cold), /full output/);
-	assert.match(historyList.render(cold), /精确.json/);
-	assert.deepEqual(await historyList.execute(params, f.context()), cold);
+	const cold = await historySearch.execute(params, f.context());
+	assert.match(historySearch.render(cold), /full output/);
+	assert.match(historySearch.render(cold), /精确.json/);
+	assert.deepEqual(await historySearch.execute(params, f.context()), cold);
 	assert.equal(reads.length, 2);
 });
 
@@ -117,22 +117,22 @@ test("append, equal-size rewrite with restored mtime, and atomic replacement inv
 	await f.put(f.piPath, piText("first"));
 	const reads = transcriptReads(t, [f.piPath]);
 	const params = { session: "pi:*" };
-	await historyList.execute(params, f.context());
+	await historySearch.execute(params, f.context());
 	await fs.appendFile(f.piPath, jsonl([{ type: "message", id: "a", parentId: "u", timestamp: AT, message: { role: "assistant", content: "tail" } }]));
-	await historyList.execute(params, f.context());
+	await historySearch.execute(params, f.context());
 	assert.equal(reads.length, 2);
 	const before = await fs.stat(f.piPath);
 	const old = await fs.readFile(f.piPath, "utf8");
 	await fs.writeFile(f.piPath, old.replace("first", "other"));
 	await fs.utimes(f.piPath, before.atime, before.mtime);
-	const changed = data(await historyList.execute(params, f.context()));
+	const changed = data(await historySearch.execute(params, f.context()));
 	assert.equal(reads.length, 4); // one explicit fixture read plus the strict rebuild
 	assert.ok(!("folded" in changed.items[0]!));
 	assert.equal(changed.items[0]!.content, "other");
 	await f.put(f.piPath + ".replacement", piText("third"));
 	await fs.rename(f.piPath + ".replacement", f.piPath);
 	await fs.utimes(f.piPath, before.atime, before.mtime);
-	const replaced = data(await historyList.execute(params, f.context()));
+	const replaced = data(await historySearch.execute(params, f.context()));
 	assert.ok(!("folded" in replaced.items[0]!));
 	assert.equal(replaced.items[0]!.content, "third");
 	assert.equal(reads.length, 5);
@@ -150,8 +150,8 @@ test("roles, disjoint/contained time windows and empty queries reuse the summary
 			sessions: async (harness) => (await f.corpus().sessions(harness)).map(({ loadRepresentative: _r, loadSummary: _s, peekSummary: _p, ...session }) => session),
 		},
 	};
-	await historyList.execute({ session: "pi:*" }, ctx);
-	for (const query of ["", [], ["", ""]]) await historyList.execute({ session: "pi:*", query }, ctx);
+	await historySearch.execute({ session: "pi:*" }, ctx);
+	for (const query of ["", [], ["", ""]]) await historySearch.execute({ session: "pi:*", query }, ctx);
 	assert.equal(reads.length, 1);
 
 	// Cache-satisfied filters: roles-only, strictly contained window, and disjoint windows (overview & query).
@@ -159,59 +159,59 @@ test("roles, disjoint/contained time windows and empty queries reuse the summary
 		{ roles: ["assistant"] as ["assistant"] },
 		{ roles: ["user", "assistant"] as ["user", "assistant"] },
 		{ roles: ["tool"] as ["tool"] },
-		{ after: "2026-10-05", before: "2026-10-08" },
-		{ after: "2026-10-05", roles: ["assistant"] as ["assistant"] },
-		{ before: AT },
-		{ after: "2026-10-07T00:00:00Z" },
-		{ query: "later", before: AT },
-		{ query: "later", after: "2026-10-07T00:00:00Z" },
+		{ since: "2026-10-05", until: "2026-10-08" },
+		{ since: "2026-10-05", roles: ["assistant"] as ["assistant"] },
+		{ until: AT },
+		{ since: "2026-10-07T00:00:00Z" },
+		{ query: "later", until: AT },
+		{ query: "later", since: "2026-10-07T00:00:00Z" },
 	]) {
 		const before: number = reads.length;
 		const params = { session: "pi:*", ...filters };
-		const result = await historyList.execute(params, ctx);
+		const result = await historySearch.execute(params, ctx);
 		assert.equal(reads.length, before, `expected cache hit for ${JSON.stringify(params)}`);
-		assert.deepEqual(result, await historyList.execute(params, plain));
+		assert.deepEqual(result, await historySearch.execute(params, plain));
 	}
 
 	// Strict fallback filters: partial time overlaps, overlapping query, and explicit single-session reads.
-	for (const filters of [{ after: AT }, { before: "2026-10-07" }, { query: "later" }, { session: "pi:offline" }]) {
+	for (const filters of [{ since: AT }, { until: "2026-10-07" }, { query: "later" }, { session: "pi:offline" }]) {
 		const before: number = reads.length;
 		const params = { session: "pi:*", ...filters };
-		const result = await historyList.execute(params, ctx);
+		const result = await historySearch.execute(params, ctx);
 		assert.ok(reads.length > before, JSON.stringify(params));
-		assert.deepEqual(result, await historyList.execute(params, plain));
+		assert.deepEqual(result, await historySearch.execute(params, plain));
 	}
-	assert.equal(data(await historyList.execute({ session: "pi:*", after: AT }, ctx)).items.length, 1);
-	assert.equal(data(await historyList.execute({ session: "pi:*", before: AT }, ctx)).items.length, 0, "before is exclusive");
+	assert.equal(data(await historySearch.execute({ session: "pi:*", since: AT }, ctx)).items.length, 1);
+	assert.equal(data(await historySearch.execute({ session: "pi:*", until: AT }, ctx)).items.length, 0, "before is exclusive");
 });
 
 test("corrupt cache/schema and unwritable roots fall back; a warm cache cannot hide malformed or unsupported transcripts", async (t) => {
 	const f = await fixture(t);
 	await f.put(f.piPath, piText("opening"));
 	const params = { session: "pi:*" };
-	const expected = await historyList.execute(params, f.context());
+	const expected = await historySearch.execute(params, f.context());
 	const [name] = await cacheEntries(f.cacheRoot);
 	const path = join(f.cacheRoot, name!);
 	const valid = JSON.parse(await fs.readFile(path, "utf8"));
 	for (const content of ["not json", "{}", JSON.stringify({ version: "old-decoder" }), JSON.stringify({ ...valid, notice: { invalid: true } }), JSON.stringify({ ...valid, event: { ...valid.event, role: "invented" } })]) {
 		await fs.writeFile(path, content);
-		assert.deepEqual(await historyList.execute(params, f.context()), expected);
+		assert.deepEqual(await historySearch.execute(params, f.context()), expected);
 	}
 	const blockedRoot = await f.put(join(f.home, "cache-is-a-file"), "not a directory");
-	assert.deepEqual(await historyList.execute(params, f.context(blockedRoot)), expected);
+	assert.deepEqual(await historySearch.execute(params, f.context(blockedRoot)), expected);
 	await fs.writeFile(f.piPath, piText("opening") + "malformed committed record\n");
-	assert.equal(data(await historyList.execute(params, f.context())).items.length, 0);
-	assert.equal((await historyList.execute({ session: "pi:offline" }, f.context())).ok, false);
+	assert.equal(data(await historySearch.execute(params, f.context())).items.length, 0);
+	assert.equal((await historySearch.execute({ session: "pi:offline" }, f.context())).ok, false);
 	assert.equal((await historyRead.execute({ session: "pi:offline", seq: 2 }, f.context())).ok, false);
 	await fs.writeFile(f.piPath, piText("opening").replace('"parentId":null', '"parentId":123'));
-	assert.equal(data(await historyList.execute(params, f.context())).items.length, 0);
+	assert.equal(data(await historySearch.execute(params, f.context())).items.length, 0);
 });
 
 test("a cache entry growing beyond 8 MiB after its read is a miss, not a transcript refusal", async (t) => {
 	const f = await fixture(t);
 	await f.put(f.piPath, piText("opening"));
 	const params = { session: "pi:*" };
-	const expected = await historyList.execute(params, f.context());
+	const expected = await historySearch.execute(params, f.context());
 	const [name] = await cacheEntries(f.cacheRoot);
 	const cachePath = join(f.cacheRoot, name!);
 	const reads = transcriptReads(t, [f.piPath]);
@@ -230,7 +230,7 @@ test("a cache entry growing beyond 8 MiB after its read is a miss, not a transcr
 	});
 	syncBuiltinESMExports();
 	t.after(() => { spy.mock.restore(); syncBuiltinESMExports(); });
-	assert.deepEqual(await historyList.execute(params, f.context()), expected);
+	assert.deepEqual(await historySearch.execute(params, f.context()), expected);
 	assert.equal(reads.length, 1, "otherwise the valid JSON prefix would have been reused despite oversized disk entry");
 	assert.ok((await fs.stat(cachePath)).size <= 8 * 1024 * 1024);
 });
@@ -238,13 +238,13 @@ test("a cache entry growing beyond 8 MiB after its read is a miss, not a transcr
 test("live bindings always replace offline cache descriptors", async (t) => {
 	const f = await fixture(t);
 	await f.put(f.piPath, piText("offline"));
-	await historyList.execute({ session: "pi:*" }, f.context());
+	await historySearch.execute({ session: "pi:*" }, f.context());
 	const reads = transcriptReads(t, [f.piPath]);
 	let liveReads = 0;
 	const current = { harness: "pi" as const, id: "offline", load: async () => { liveReads++; return { projection: projection("live version") }; }, loadRepresentative: async () => { throw new Error("must not use any cached capability for current"); } };
 	const corpus = localHistoryCorpus({ roots: f.roots, summaryCacheRoot: f.cacheRoot, current });
 	for (let i = 0; i < 2; i++) {
-		const page = data(await historyList.execute({ session: "*" }, { current: () => projection("live version"), corpus }));
+		const page = data(await historySearch.execute({ session: "*" }, { current: () => projection("live version"), corpus }));
 		assert.ok(!("folded" in page.items[0]!));
 		assert.equal(page.items[0]!.content, "live version");
 	}
@@ -257,13 +257,13 @@ test("strict Claude branch selection and missing-ancestor notices survive cached
 	const row = (uuid: string, parentUuid: string | null, content: string) => ({ type: "user", uuid, parentUuid, sessionId: "offline-claude", timestamp: AT, message: { role: "user", content } });
 	await f.put(path, jsonl([row("old", null, "excluded branch"), row("selected", "missing", "selected topic")]));
 	const reads = transcriptReads(t, [path]);
-	const cold = await historyList.execute({ session: "claude:*" }, f.context());
-	const warm = await historyList.execute({ session: "claude:*" }, f.context());
+	const cold = await historySearch.execute({ session: "claude:*" }, f.context());
+	const warm = await historySearch.execute({ session: "claude:*" }, f.context());
 	assert.deepEqual(warm, cold);
 	assert.equal(reads.length, 1);
 	assert.match(data(warm).notice!, /missing ancestor/);
-	assert.doesNotMatch(historyList.render(warm), /excluded branch/);
-	assert.match(historyList.render(warm), /selected topic/);
+	assert.doesNotMatch(historySearch.render(warm), /excluded branch/);
+	assert.match(historySearch.render(warm), /selected topic/);
 });
 
 test("raced rebuilds and summaries larger than 8 MiB are returned normally but not admitted", async (t) => {
@@ -301,13 +301,13 @@ test("Codex cache fingerprints actual archived compressed ancestors and revalida
 	]));
 	const reads = transcriptReads(t, [childPath, ancestorPath]);
 	const params = { session: `codex:${CHILD}*` };
-	const cold = await historyList.execute(params, f.context());
+	const cold = await historySearch.execute(params, f.context());
 	assert.equal(data(cold).items.length, 1);
-	assert.match(historyList.render(cold), /parent topic/);
+	assert.match(historySearch.render(cold), /parent topic/);
 	assert.equal(reads.length, 2);
-	assert.deepEqual(await historyList.execute(params, f.context()), cold);
+	assert.deepEqual(await historySearch.execute(params, f.context()), cold);
 	assert.equal(reads.length, 2, "neither root nor ancestor body is reread on a warm hit");
-	assert.doesNotMatch(historyList.render(cold), /EXCLUDED/);
+	assert.doesNotMatch(historySearch.render(cold), /EXCLUDED/);
 	const [name] = await cacheEntries(f.cacheRoot);
 	const cachePath = join(f.cacheRoot, name!);
 	const entry = JSON.parse(await fs.readFile(cachePath, "utf8"));
@@ -316,35 +316,35 @@ test("Codex cache fingerprints actual archived compressed ancestors and revalida
 	for (const incomplete of [{ fingerprints: entry.fingerprints.slice(0, 1) }, { lineageSources: [] }, { fingerprints: entry.fingerprints.slice(1) }]) {
 		await fs.writeFile(cachePath, JSON.stringify({ ...entry, ...incomplete }));
 		const before: number = reads.length;
-		assert.deepEqual(await historyList.execute(params, f.context()), cold);
+		assert.deepEqual(await historySearch.execute(params, f.context()), cold);
 		assert.equal(reads.length, before + 2, "incomplete root/ancestor fingerprint or lineage witness must miss");
 	}
 	const beforeEdit = reads.length;
 	await fs.writeFile(ancestorPath, zstdCompressSync(Buffer.from(ancestorFile.replace("parent topic", "edited topic"))));
-	const updated = await historyList.execute(params, f.context());
-	assert.match(historyList.render(updated), /edited topic/);
+	const updated = await historySearch.execute(params, f.context());
+	assert.match(historySearch.render(updated), /edited topic/);
 	assert.equal(reads.length, beforeEdit + 2);
 	const duplicatePath = join(f.roots.codex, "2026/10/07", codexName(ROOT));
 	await f.put(duplicatePath, ancestor);
-	assert.equal(data(await historyList.execute(params, f.context())).items.length, 0, "new ambiguous discovery must invalidate a warm child summary");
-	const explicit = await historyList.execute({ session: `codex:${CHILD}` }, f.context());
+	assert.equal(data(await historySearch.execute(params, f.context())).items.length, 0, "new ambiguous discovery must invalidate a warm child summary");
+	const explicit = await historySearch.execute({ session: `codex:${CHILD}` }, f.context());
 	assert.ok(!explicit.ok);
 	assert.equal(explicit.error.code, "history_unavailable");
 	await fs.unlink(duplicatePath);
-	assert.match(historyList.render(await historyList.execute(params, f.context())), /edited topic/);
+	assert.match(historySearch.render(await historySearch.execute(params, f.context())), /edited topic/);
 	await fs.unlink(ancestorPath);
-	assert.equal(data(await historyList.execute(params, f.context())).items.length, 0);
+	assert.equal(data(await historySearch.execute(params, f.context())).items.length, 0);
 });
 
 test("cold partial-overlap overview reads each transcript once and populates the summary cache", async (t) => {
 	const f = await fixture(t);
 	await f.put(f.piPath, piText("opening", [{ type: "message", id: "a", parentId: "u", timestamp: "2026-10-07T00:00:00Z", message: { role: "assistant", content: "later" } }]));
 	const reads = transcriptReads(t, [f.piPath]);
-	const result = data(await historyList.execute({ session: "pi:*", after: AT }, f.context()));
+	const result = data(await historySearch.execute({ session: "pi:*", since: AT }, f.context()));
 	assert.equal(result.items.length, 1);
 	assert.equal(result.items[0]!.content, "later");
 	assert.equal(reads.length, 1, "cold partial overlap must reuse the projection from summary load instead of decoding twice");
-	assert.equal(data(await historyList.execute({ session: "pi:*" }, f.context())).items[0]!.content, "opening");
+	assert.equal(data(await historySearch.execute({ session: "pi:*" }, f.context())).items[0]!.content, "opening");
 	assert.equal(reads.length, 1, "cold partial overlap also populated the summary cache");
 });
 
@@ -369,7 +369,7 @@ test("summary cache entries expire after 3 days and pruning removes expired and 
 	const f = await fixture(t);
 	await f.put(f.piPath, piText("opening"));
 	const reads = transcriptReads(t, [f.piPath]);
-	await historyList.execute({ session: "pi:*" }, f.context());
+	await historySearch.execute({ session: "pi:*" }, f.context());
 	assert.equal(reads.length, 1);
 
 	const [name] = await cacheEntries(f.cacheRoot);
@@ -378,7 +378,7 @@ test("summary cache entries expire after 3 days and pruning removes expired and 
 	await fs.utimes(cachePath, expiredTime, expiredTime);
 
 	// Expired entry must miss and trigger a strict reload.
-	await historyList.execute({ session: "pi:*" }, f.context());
+	await historySearch.execute({ session: "pi:*" }, f.context());
 	assert.equal(reads.length, 2);
 
 	// Pruning deletes v1 and expired files while preserving fresh v2 entries.

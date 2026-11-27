@@ -13,7 +13,7 @@ import { createNotesStore } from "../src/notes/store.js";
 import type { NotesIdentity } from "../src/notes/identity.js";
 import { notesWrite, notesUpdate, notesRead } from "../src/tools/notes.js";
 import { notesToolContext } from "../src/tools/notes-context.js";
-import { historyList, historyRead } from "../src/tools/history.js";
+import { historyList, historySearch, historyRead } from "../src/tools/history.js";
 import { historyRoles } from "../src/tools/schema.js";
 import { MAX_READ_WINDOW_CHARS, TOOL_OUTPUT_MAX_BYTES } from "../src/tools/output.js";
 import { ERROR_MESSAGE_MAX_CHARS, failure, success, type OperationError, type Outcome } from "../src/result.js";
@@ -294,7 +294,7 @@ test("shared history operations read typed events through the addresses the adap
 	assert.equal(full.next_offset_chars, null);
 
 	// A query offset addresses that same document, so reading from it resumes inside the result.
-	const searched = data(await historyList.execute({ query: "NEEDLE", roles: ["tool"] }, projection));
+	const searched = data(await historySearch.execute({ query: "NEEDLE", roles: ["tool"] }, projection));
 	assert.equal(searched.items.length, 1);
 	const hit = searched.items[0]!;
 	if ("folded" in hit) assert.fail("a query returns event rows only");

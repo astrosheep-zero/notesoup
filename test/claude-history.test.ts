@@ -9,7 +9,7 @@ import { renderBootBlock } from "../src/boot/render.js";
 import { unavailableNotesSnapshot } from "../src/boot/snapshot.js";
 import { DEFAULT_BOOT_TOOL_NAMES } from "../src/boot/text.js";
 import { allItems, eventDocument } from "../src/history/history.js";
-import { historyList, historyRead } from "../src/tools/history.js";
+import { historyList, historySearch, historyRead } from "../src/tools/history.js";
 import { TOOL_OUTPUT_MAX_BYTES } from "../src/tools/output.js";
 import { dispatch, type ClaudeToolResult } from "../plugins/claude/src/helper.js";
 import { writePiTranscript } from "./helpers/history-corpus.js";
@@ -48,7 +48,7 @@ test("Claude helper resolves foreign history without requiring a current append 
 	assert.ok(read.ok);
 	assert.match(read.text, /^session pi:foreign-pi \| seq 1 \| user/);
 	assert.match(read.text, /foreign needle/);
-	const list = await invoke("history_list", { session: "pi:*", query: "needle" });
+	const list = await invoke("history_search", { session: "pi:*", query: "needle" });
 	assert.ok(list.ok);
 	assert.match(list.text, /session pi:foreign-pi/);
 	const invalid = await invoke("history_read", { session: "*", seq: 1 });
@@ -96,7 +96,7 @@ test("Claude append and result arrival preserve call addresses and use the share
 	const resultRead = await historyRead.execute({ seq: 7 }, completed);
 	assert.ok(resultRead.ok);
 	assert.equal(resultRead.data.seq, 3);
-	const search = await historyList.execute({ query: "output one" }, completed);
+	const search = await historySearch.execute({ query: "output one" }, completed);
 	assert.ok(search.ok);
 	assert.deepEqual(search.data.items.map((item) => "seq" in item ? item.seq : -1), [3]);
 });
@@ -306,7 +306,7 @@ test("Claude gaps retain only confirmed suffixes, keep pairing/seqs, and disappe
 	assert.equal(incomplete.pairedResults.get(6), 4);
 	assert.equal(incomplete.highestSeq, 7);
 	assert.match(incomplete.windows[0]!.windowId, /:unknown:missing$/);
-	const suffix = await historyList.execute({ query: "searchable suffix" }, incomplete);
+	const suffix = await historySearch.execute({ query: "searchable suffix" }, incomplete);
 	assert.ok(suffix.ok);
 	assert.deepEqual(suffix.data.items.map((item) => "seq" in item ? item.seq : -1), [3]);
 	const tool = await historyRead.execute({ seq: 4 }, incomplete);
@@ -336,7 +336,7 @@ test("Claude helper reports gaps on list/read and re-anchors reset state only wi
 	const invoke = (tool: string, params: unknown = {}) => dispatch({ op: "tool", tool, params, identity, history }) as Promise<ClaudeToolResult>;
 	writeFileSync(transcriptPath, jsonl(rows));
 	for (const [tool, params] of [["history_list", {}], ["history_read", { seq: 2 }],
-		["history_list", { query: "no matches" }], ["history_read", { seq: 99 }]] as const) {
+		["history_search", { query: "no matches" }], ["history_read", { seq: 99 }]] as const) {
 		const response = await invoke(tool, params);
 		assert.match(response.text, /"missing"/, "the gap evidence still names the missing ancestor");
 		assert.doesNotMatch(response.text, /do not expose/);
@@ -433,12 +433,13 @@ test("Claude helper history tools reuse shared schemas, outcomes and text render
 	const identity = { home: join(root, "notes"), sessionId, cwd: root, agent: "claude", model: "claude" };
 	const history = { sessionId, transcriptPath, headUuid: "r" };
 	const projection = await readClaudeHistory(history);
-	const operations = [historyList, historyRead];
+	const operations = [historyList, historySearch, historyRead];
 	for (const operation of operations) {
 		const params = operation.name === "history_read" ? { seq: 3 } : {};
 		const actual = await dispatch({ op: "tool", tool: operation.name, params, identity, history }) as ClaudeToolResult;
-		const expected = operation.name === "history_read" ? { text: historyRead.render(await historyRead.execute({ seq: 3 }, projection)), ok: true }
-			: { text: historyList.render(await historyList.execute({}, projection)), ok: true };
+		const expected = { text: operation === historyRead ? historyRead.render(await historyRead.execute({ seq: 3 }, projection))
+			: operation === historySearch ? historySearch.render(await historySearch.execute({}, projection))
+			: historyList.render(await historyList.execute({}, projection)), ok: true };
 		assert.deepEqual(actual, expected);
 	}
 	assert.deepEqual(await dispatch({ op: "history_state", identity, history }), { window: 0 });

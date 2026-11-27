@@ -44,7 +44,7 @@ export type { BootToolNames } from "./boot/text.js";
 // host-supplied notes tool context or decoded history projection/lazy corpus context.
 export { notesList, notesRead, notesUpdate, notesWrite } from "./tools/notes.js";
 export { notesIdentityForCall, notesToolContext, type NotesToolContext } from "./tools/notes-context.js";
-export { historyList, historyRead } from "./tools/history.js";
+export { historyList, historySearch, historyRead } from "./tools/history.js";
 export { projectHistory } from "./history/history.js";
 export type { HistoryProjection } from "./history/history.js";
 export type { HistoryContext, HistoryCorpus, HistoryHarness, HistorySession, HistorySessionData } from "./history/corpus.js";

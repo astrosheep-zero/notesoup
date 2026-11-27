@@ -4,7 +4,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { Check } from "typebox/value";
 import { TOOL_OUTPUT_MAX_BYTES } from "../src/tools/output.js";
 import { earliestMatchOffsetChars } from "../src/text-match.js";
-import { historyList, historyRead } from "../src/tools/history.js";
+import { historyList, historySearch, historyRead } from "../src/tools/history.js";
 import { historyDocument, projectHistory, type DecodedHistoryItem } from "../src/history/history.js";
 import { CorpusCollector, selectPage, type HistoryPage } from "../src/history/query.js";
 import {
@@ -48,6 +48,12 @@ async function listData(session: SessionManager, params: Parameters<typeof histo
 	return result.data;
 }
 
+async function searchData(session: SessionManager, params: Parameters<typeof historySearch.execute>[0] = {}): Promise<Page> {
+	const result = await historySearch.execute(params, historyFromSession({ sessionManager: session }));
+	assert.ok(result.ok);
+	return result.data;
+}
+
 async function readData(session: SessionManager, params: Parameters<typeof historyRead.execute>[0]) {
 	const result = await historyRead.execute(params, historyFromSession({ sessionManager: session }));
 	assert.ok(result.ok);
@@ -69,9 +75,9 @@ test("Pi registered tools resolve another persisted session and propagate its id
 	const read = await call(captured, "history_read", { session: "pi:foreign", seq: 1 }, ctx);
 	assert.match(resultText(read), /session pi:foreign-pi \| seq 1/);
 	assert.match(rendered(read), /foreign needle/);
-	const across = resultText(await call(captured, "history_list", { session: "pi:*", query: "needle" }, ctx));
-	assert.match(across, /session pi:foreign-pi \| seq 1/);
-	assert.ok(across.includes(`session pi:${session.getSessionId()} | seq 1`));
+	const across = resultText(await call(captured, "history_search", { session: "pi:*", query: "needle" }, ctx));
+	assert.match(across, /=== session pi:foreign-pi ===\nseq 1/);
+	assert.ok(across.includes(`session pi:${session.getSessionId()} ===\nseq 1`));
 	const current = resultText(await call(captured, "history_read", { session: `pi:${session.getSessionId()}`, seq: 1 }, ctx));
 	assert.ok(current.includes(`session pi:${session.getSessionId()} | seq 1`));
 });
@@ -80,16 +86,21 @@ test("Pi registers the shared history schemas", () => {
 	const captured = makeExtension(manager());
 	const listSchema = captured.tools.get("history_list")!.parameters;
 	assert.deepEqual(listSchema, historyList.parameters);
-	assert.ok(Check(listSchema, { after: 0, before: "2026-10-10", query: "needle", context: 1 }));
+	assert.ok(Check(listSchema, { after: 0, before: 10 }));
+	for (const params of [{ after: "2" }, { before: "2026-10-10" }, { after: -1 }, { query: "needle" }, { context: 1 }, { since: "2026-10-10" }, { until: "2026-10-10" }]) assert.equal(Check(listSchema, params), false);
+	const searchSchema = captured.tools.get("history_search")!.parameters;
+	assert.deepEqual(searchSchema, historySearch.parameters);
+	assert.ok(Check(searchSchema, { since: "2026-10-10", query: "needle", context: 1 }));
+	assert.equal(Check(searchSchema, { after: 1 }), false);
 	assert.deepEqual(captured.tools.get("history_read")!.parameters, historyRead.parameters);
 });
 
 test("history tools expose bounded plain text and plain-text refusals", async () => {
 	const session = manager(), captured = makeExtension(session), ctx = context(session);
 	appendText(session, "user", "hello");
-	for (const name of ["history_list", "history_read"] as const) {
+	for (const name of ["history_list", "history_search", "history_read"] as const) {
 		assert.equal(captured.tools.get(name)!.outputSchema, undefined);
-		const result = await call(captured, name, name === "history_read" ? { seq: 1 } : { query: "hello" }, ctx);
+		const result = await call(captured, name, name === "history_read" ? { seq: 1 } : name === "history_search" ? { query: "hello" } : {}, ctx);
 		assert.match(resultText(result), /hello/);
 		assertWithinBudget(result, name);
 	}
@@ -161,26 +172,25 @@ test("history_list pages forward with after and otherwise back from before", asy
 	const list = async (params: Parameters<typeof historyList.execute>[0]) => (await listData(session, params)).items.map(item => item.seq);
 	assert.deepEqual(await list({ limit: 2 }), [6, 7]);
 	assert.deepEqual(await list({ after: 0, limit: 2 }), [1, 2]);
-	assert.deepEqual(await list({ after: "2", limit: 2 }), [3, 4]);
+	assert.deepEqual(await list({ after: 2, limit: 2 }), [3, 4]);
 	const older = await list({ before: 6, limit: 2 });
 	assert.deepEqual(older, [4, 5]);
-	assert.match(resultText(await call(captured, "history_list", { before: 6, limit: 2 }, ctx)), /→ older: \{"before":4\}/);
+	assert.match(resultText(await call(captured, "history_list", { before: 6, limit: 2 }, ctx)), /→ older: \{"limit":2,"before":4\}/);
 	assert.deepEqual(await list({ after: 1, before: 5 }), [2, 3, 4]);
 });
 
-test("history_list merges context across hit bounds without moving the page anchor", async () => {
-	const session = manager();
-	const captured = makeExtension(session);
-	const ctx = context(session);
-	for (const text of ["setup", "needle one", "shared reply", "needle two", "follow-up", "unrelated", "needle three"]) {
-		appendText(session, text.startsWith("needle") ? "user" : "assistant", text);
-	}
-	const result = await call(captured, "history_list", { after: 1, query: "needle", roles: ["user"], limit: 2, context: 1 }, ctx);
-	assert.deepEqual((await listData(session, { after: 1, query: "needle", roles: ["user"], limit: 2, context: 1 })).items.map(item => [item.content, !!item.context]), [
+test("history_search merges visible neighbors outside hit filters without consuming the hit limit", async () => {
+	const texts = ["setup", "needle one", "shared reply", "needle two", "follow-up", "unrelated", "needle three"];
+	const items: DecodedHistoryItem[] = texts.map((text, index) => ({ seq: index + 1, windowId: "w", role: text.startsWith("needle") ? "user" : "assistant", text, createdAt: new Date(Date.UTC(2026, 9, 10, 0, 0, index)).toISOString() }));
+	const projection = projectHistory([{ windowId: "w", items }], 7, new Set(items.map(item => item.seq)));
+	const result = await historySearch.execute({ since: "2026-10-10", query: "needle", roles: ["user"], limit: 2, context: 1 }, projection);
+	assert.ok(result.ok);
+	assert.deepEqual(result.data.items.map(item => [item.content, !!item.context]), [
 		["setup", true], ["needle one", false], ["shared reply", true], ["needle two", false], ["follow-up", true],
 	]);
-	assert.match(rendered(result), /→ newer: \{"after":4\}/);
-	assert.match(resultTextError(await call(captured, "history_list", { context: 1 }, ctx)).message, /requires a non-empty `query`/);
+	assert.match(historySearch.render(result), /→ more newer results: narrow with since\/until/);
+	assert.match(historySearch.render(result), /seq 3 \| assistant \| search context/);
+	assert.doesNotMatch(historySearch.render(result), /=== session/);
 });
 
 test("a one-row page budget admits the newest candidate first", () => {
@@ -199,10 +209,10 @@ test("a one-row page budget admits the newest candidate first", () => {
 
 test("query reports budget failures while tools refuse the page", async () => {
 	const projection = projectHistory([{ windowId: "w1", items: [{ seq: 1, windowId: "w1", role: "user", text: "message" }] }], 1, new Set([1]));
-	assert.deepEqual(selectPage(projection, {}, () => false, 100), { ok: false, pageTooLarge: { count: 1, multi: false } });
+	assert.deepEqual(selectPage(projection, {}, () => false, 100), { ok: false, pageTooLarge: true });
 	const collector = new CorpusCollector({});
 	collector.add("pi:budget", projection);
-	assert.deepEqual(collector.page(() => false, 100), { ok: false, pageTooLarge: { count: 1, multi: true } });
+	assert.deepEqual(collector.page(() => false, 100), { ok: false, pageTooLarge: true });
 	const context = {
 		current: () => projection,
 		corpus: { currentHarness: "pi" as const, async sessions() {
@@ -210,8 +220,8 @@ test("query reports budget failures while tools refuse the page", async () => {
 		} },
 	};
 	const wrap = (text: string) => "x".repeat(TOOL_OUTPUT_MAX_BYTES + 1) + text;
-	for (const session of [undefined, "pi:budget", "*"]) {
-		const result = await historyList.execute({ session }, context, wrap);
+	for (const [operation, session] of [[historyList, undefined], [historyList, "pi:budget"], [historySearch, undefined], [historySearch, "pi:budget"], [historySearch, "*"]] as const) {
+		const result = await operation.execute({ session }, context, wrap);
 		assert.ok(!result.ok);
 		assert.equal(result.error.code, "page_too_large");
 	}
@@ -230,13 +240,13 @@ test("history page selection still charges host wrapping and session notices bef
 	const wrap = (text: string) => "host ".repeat(200) + text;
 	for (const session of [undefined, "pi:wrapped", "*"]) {
 		const params = { session, query: "needle", max_chars_per_item: 50_000 };
-		const plain = await historyList.execute(params, context);
-		const wrapped = await historyList.execute(params, context, wrap);
+		const plain = await historySearch.execute(params, context);
+		const wrapped = await historySearch.execute(params, context, wrap);
 		assert.ok(plain.ok && wrapped.ok);
 		assert.ok(wrapped.data.items[0]!.content.length < plain.data.items[0]!.content.length);
 		assert.ok(text.startsWith(wrapped.data.items[0]!.content), "the preview is still verbatim");
 		if (session !== undefined) assert.ok(wrapped.data.notice?.includes(notice));
-		assert.ok(Buffer.byteLength(wrap(historyList.render(wrapped)), "utf8") <= TOOL_OUTPUT_MAX_BYTES);
+		assert.ok(Buffer.byteLength(wrap(historySearch.render(wrapped)), "utf8") <= TOOL_OUTPUT_MAX_BYTES);
 		assert.ok(Buffer.byteLength(JSON.stringify(wrapped.data), "utf8") <= TOOL_OUTPUT_MAX_BYTES);
 	}
 });
@@ -330,7 +340,7 @@ test("escape-heavy history fits by rendered UTF-8 bytes, not JSON bytes", async 
 	assert.ok(Buffer.byteLength(JSON.stringify(read.data), "utf8") > TOOL_OUTPUT_MAX_BYTES);
 });
 
-test("after and before accept exclusive ISO 8601 times and default to UTC", async () => {
+test("since and until accept exclusive ISO 8601 times and default to UTC", async () => {
 	const items: DecodedHistoryItem[] = [
 		{ seq: 1, windowId: "w1", role: "user", text: "first needle", createdAt: "2026-10-10T00:00:00.000Z" },
 		{ seq: 2, windowId: "w1", role: "assistant", text: "second", createdAt: "2026-10-10T06:00:00.000Z" },
@@ -339,20 +349,20 @@ test("after and before accept exclusive ISO 8601 times and default to UTC", asyn
 		{ seq: 5, windowId: "w1", role: "user", text: "fifth needle", createdAt: undefined },
 	];
 	const projection = projectHistory([{ windowId: "w1", items }], 5, new Set([1, 2, 3, 4, 5]));
-	const selected = async (params: Parameters<typeof historyList.execute>[0]): Promise<number[]> => {
-		const outcome = await historyList.execute(params, projection);
+	const selected = async (params: Parameters<typeof historySearch.execute>[0]): Promise<number[]> => {
+		const outcome = await historySearch.execute(params, projection);
 		assert.equal(outcome.ok, true, JSON.stringify(outcome));
 		return outcome.ok ? outcome.data.items.map((item) => item.seq) : [];
 	};
 
-	assert.deepEqual(await selected({ after: "2026-10-10T06:00", limit: 1 }), [3]);
-	assert.deepEqual(await selected({ after: "2026-10-10", before: "2026-10-10T18:00Z" }), [2, 3]);
-	const malformed = await historyList.execute({ after: "yesterday" }, projection);
+	assert.deepEqual(await selected({ query: ["first", "second", "third", "fourth", "fifth"], since: "2026-10-10T06:00", limit: 1 }), [3]);
+	assert.deepEqual(await selected({ query: ["first", "second", "third", "fourth", "fifth"], since: "2026-10-10", until: "2026-10-10T18:00Z" }), [2, 3]);
+	const malformed = await historySearch.execute({ since: "yesterday" }, projection);
 	assert.ok(!malformed.ok);
-	assert.match(malformed.error.message, /`after`.*"yesterday"/);
+	assert.match(malformed.error.message, /since.*"yesterday"/);
 	for (const value of ["2026-02-30", "2026-13-01"]) {
-		for (const bound of ["after", "before"] as const) {
-			const invalid = await historyList.execute({ [bound]: value }, projection);
+		for (const bound of ["since", "until"] as const) {
+			const invalid = await historySearch.execute({ [bound]: value }, projection);
 			assert.ok(!invalid.ok);
 			assert.equal(invalid.error.code, "invalid_bounds");
 			assert.ok(invalid.error.message.includes(value));
@@ -360,16 +370,16 @@ test("after and before accept exclusive ISO 8601 times and default to UTC", asyn
 	}
 });
 
-test("time bounds also keep untimed events out of the folded conversation view", async () => {
+test("time bounds keep untimed matching events out of search", async () => {
 	const items: DecodedHistoryItem[] = [
 		{ seq: 1, windowId: "w1", role: "user", text: "before", createdAt: "2026-10-10T00:00:00.000Z" },
 		{ seq: 2, windowId: "w1", role: "tool", text: "output", createdAt: undefined },
 		{ seq: 3, windowId: "w1", role: "user", text: "after", createdAt: "2026-10-10T12:00:00.000Z" },
 	];
 	const projection = projectHistory([{ windowId: "w1", items }], 3, new Set([1, 2, 3]));
-	const bounded = await historyList.execute({ before: "2026-10-11" }, projection);
+	const bounded = await historySearch.execute({ query: ["before", "after", "output"], until: "2026-10-11" }, projection);
 	assert.equal(bounded.ok, true);
-	if (bounded.ok) assert.deepEqual(bounded.data.items.map((item) => `seq ${item.seq}`), ["seq 1", "seq 3"], "an untimed tool event is not folded into a bounded selection");
+	if (bounded.ok) assert.deepEqual(bounded.data.items.map((item) => `seq ${item.seq}`), ["seq 1", "seq 3"], "an untimed event is excluded by the time bound");
 	const unbounded = await historyList.execute({}, projection);
 	assert.equal(unbounded.ok, true);
 	if (unbounded.ok) assert.equal(unbounded.data.items.some((item) => item.folded_before !== undefined), true, "without bounds the untimed run still folds");
@@ -418,7 +428,7 @@ test("conversation view folds tools and injected messages, while explicit roles 
 	assert.equal(expanded.items[1]!.content, 'read {"path":"README.md"}\n--- output ---\ncontents');
 	assert.equal(expanded.items.every((item) => !("call_seq" in item || "result_seq" in item || "tool_name" in item)), true);
 
-	assert.deepEqual((await listData(session, { query: "bash", roles: ["tool"] })).items.map(item => item.seq), [3]);
+	assert.deepEqual((await searchData(session, { query: "bash", roles: ["tool"] })).items.map(item => item.seq), [3]);
 	const injected = (await listData(session, { roles: ["context"] }));
 	assert.deepEqual(injected.items.map((item) => [item.role, item.content]), [["context", "injected event"]]);
 	assert.equal(turnId.length > 0, true);
@@ -456,10 +466,10 @@ test("tool summaries and documents preserve pending, errored, and orphan runs", 
 	assert.deepEqual(orphan.nested_calls, { call_count: 1, complete: true });
 	assert.equal(orphan.text, events.items[2]!.content, "an orphan's nested evidence stays readable despite the missing call");
 
-	assert.deepEqual((await listData(session, { query: "edit", roles: ["tool"] })).items.map(item => item.seq), [2, 5, 6]);
-	assert.deepEqual((await listData(session, { query: "pending.md", roles: ["tool"] })).items.map(item => item.seq), [5]);
-	assert.deepEqual((await listData(session, { query: "orphan output", roles: ["tool"] })).items.map(item => item.seq), [6]);
-	assert.deepEqual((await listData(session, { query: "orphan-nested.md", roles: ["tool"] })).items.map(item => item.seq), [6], "nested evidence stays findable even when the call it belongs to was never recorded");
+	assert.deepEqual((await searchData(session, { query: "edit", roles: ["tool"] })).items.map(item => item.seq), [2, 5, 6]);
+	assert.deepEqual((await searchData(session, { query: "pending.md", roles: ["tool"] })).items.map(item => item.seq), [5]);
+	assert.deepEqual((await searchData(session, { query: "orphan output", roles: ["tool"] })).items.map(item => item.seq), [6]);
+	assert.deepEqual((await searchData(session, { query: "orphan-nested.md", roles: ["tool"] })).items.map(item => item.seq), [6], "nested evidence stays findable even when the call it belongs to was never recorded");
 });
 
 test("native nested-call records are searchable, readable, and never gain a result or an address", async () => {
@@ -478,7 +488,7 @@ test("native nested-call records are searchable, readable, and never gain a resu
 		},
 	});
 
-	const found = (await listData(session, { query: "nested-needle" }));
+	const found = (await searchData(session, { query: "nested-needle" }));
 	assert.deepEqual(found.items.map((item) => item.seq), [2], "nested arguments are part of the searchable document");
 
 	const read = (await readData(session, { seq: 2 }));
@@ -535,9 +545,9 @@ test("oversized arguments and long nested records remain fully pageable and sear
 	assertWithinBudget(await call(captured, "history_read", { seq: 2 }, ctx), "bounded first read");
 	assertWithinBudget(await call(captured, "history_list", { roles: ["tool"] }, ctx), "bounded list row");
 
-	const hit = (await listData(session, { query: "big.md", max_chars_per_item: 40 }));
+	const hit = (await searchData(session, { query: "big.md", max_chars_per_item: 40 }));
 	assert.deepEqual(hit.items.map((item) => item.seq), [2], "the document still carries the real arguments, so a query still finds them");
-	const late = (await listData(session, { query: "p399.md" })).items[0]!;
+	const late = (await searchData(session, { query: "p399.md" })).items[0]!;
 	assert.equal(late.seq, 2);
 	const resumed = (await readData(session, { seq: 2, offset_chars: late.offset_chars }));
 	assert.ok(resumed.text.startsWith("p399.md"), "a query can jump directly to evidence beyond the first read");
@@ -563,7 +573,7 @@ test("standalone bash execution retains command, output, and truncation path", a
 		truncated: false,
 		content: 'bash {"command":"echo needle"}\n--- output ---\nneedle output',
 	});
-	const query = (await listData(session, { roles: ["tool"], query: "NEEDLE OUTPUT" }));
+	const query = (await searchData(session, { roles: ["tool"], query: "NEEDLE OUTPUT" }));
 	assert.deepEqual(query.items.map((item) => item.seq), [1]);
 	const read = (await readData(session, { seq: 1, offset_chars: query.items[0]!.offset_chars as number }));
 	assert.equal(read.text, "needle output");
@@ -600,8 +610,8 @@ test("list renders paging and fold recipes across resets, and read renders a nei
 
 	const earlier = (await listData(session, { before: 31, limit: 30 }));
 	assert.deepEqual(earlier.items.map((item) => item.seq), Array.from({ length: 30 }, (_, index) => index + 1));
-	const earlierQuery = (await listData(session, { query: "older window", before: 31, limit: 30 }));
-	assert.equal(earlierQuery.items.length, 30, "queries and seq bounds recover earlier windows without a separate address");
+	const earlierQuery = (await searchData(session, { query: "older window", limit: 30 }));
+	assert.equal(earlierQuery.items.length, 30, "search recovers earlier windows without a separate address");
 	const current = (await listData(session, { after: 30 }));
 	assert.deepEqual(current.items.map((item) => [item.seq, item.content]), [[31, "current window"]], "the reset marker consumes no address");
 
@@ -612,7 +622,7 @@ test("list renders paging and fold recipes across resets, and read renders a nei
 	assert.match(rendered(folded), /→ expand: \{"after":\d+,"before":\d+,"roles":\["tool","context"\]\}/, "a folded row prints its own expand recipe");
 
 	appendText(session, "user", "needle read target");
-	const hits = (await listData(session, { query: "needle read target" }));
+	const hits = (await searchData(session, { query: "needle read target" }));
 	const read = await call(captured, "history_read", { seq: hits.items[0]!.seq }, ctx);
 	assert.match(rendered(read), /neighborhood → `history_list`\(\{"after":\d+,"before":\d+\}\)/, "a read prints the call for surrounding events");
 });
@@ -640,26 +650,21 @@ test("a query covers every role, carries match offsets and treats empty queries 
 	appendText(session, "user", "visible needle");
 	session.appendCustomMessageEntry("notesoup/boot", "developer needle", false);
 	appendText(session, "assistant", "assistant needle");
-	const all = (await listData(session, { query: "needle" }));
+	const all = (await searchData(session, { query: "needle" }));
 	assert.deepEqual(all.items.map((item) => item.role), ["user", "context", "assistant"]);
 	assert.ok(all.items.every((item) => typeof item.seq === "number" && typeof item.offset_chars === "number"));
-	const developers = (await listData(session, { query: "needle", roles: ["context"] }));
+	const developers = (await searchData(session, { query: "needle", roles: ["context"] }));
 	assert.deepEqual(developers.items.map((item) => item.role), ["context"]);
 	assert.equal("custom_type" in developers.items[0]!, false);
-	const first = (await listData(session, { query: "needle", after: 1, limit: 1 }));
-	assert.deepEqual(first.items.map((item) => item.seq), [2]);
-	assert.equal(first.has_newer, true);
-	const next = (await listData(session, { query: "needle", after: first.items.at(-1)!.seq, limit: 2 }));
-	assert.deepEqual(next.items.map((item) => item.seq), [3]);
-	const absent = await call(captured, "history_list", { query: "absent" }, ctx);
-	assert.deepEqual((await listData(session, { query: "absent" })).items, []);
+	const absent = await call(captured, "history_search", { query: "absent" }, ctx);
+	assert.deepEqual((await searchData(session, { query: "absent" })).items, []);
 	assert.notEqual(rendered(absent).trim(), "", "an empty page says so instead of rendering nothing");
 	for (const query of ["", [], ["", ""]]) {
-		assert.deepEqual((await listData(session, { query })), (await listData(session, {})), "empty queries preserve conversation folding");
-		const filters: Parameters<typeof historyList.execute>[0] = { roles: ["context"], after: 1, before: 3 };
-		assert.deepEqual((await listData(session, { ...filters, query })), (await listData(session, filters)), "other filters still apply");
+		assert.deepEqual(await searchData(session, { query, context: 1 }), await searchData(session), "empty queries use overview and ignore context");
+		const filters: Parameters<typeof historySearch.execute>[0] = { roles: ["context"] };
+		assert.deepEqual((await searchData(session, { ...filters, query })), (await searchData(session, filters)), "other filters still apply");
 	}
-	assert.deepEqual((await listData(session, { query: ["", "needle"] })), all, "empty entries do not turn OR into match-all");
+	assert.deepEqual((await searchData(session, { query: ["", "needle"] })), all, "empty entries do not turn OR into match-all");
 });
 
 test("has_older and has_newer round-trip a session with no duplicates and no gaps", async () => {
@@ -669,26 +674,26 @@ test("has_older and has_newer round-trip a session with no duplicates and no gap
 	for (let seq = 1; seq <= 10; seq++) appendText(session, "user", `needle ${seq}`);
 
 	const forward: number[] = [];
-	let current = (await listData(session, { query: "needle", after: 0, limit: 3 }));
+	let current = (await listData(session, { after: 0, limit: 3 }));
 	assert.deepEqual(current.items.map((item) => item.seq), [1, 2, 3]);
 	assert.equal(current.has_older, false, "the first page in `from` oldest has nothing older");
 	assert.equal(current.has_newer, true);
 	forward.push(...current.items.map((item) => item.seq as number));
 	while (current.has_newer) {
 		const cursor = { after: current.items.at(-1)!.seq };
-		current = (await listData(session, { query: "needle", ...cursor, limit: 3 }));
+		current = (await listData(session, { ...cursor, limit: 3 }));
 		forward.push(...current.items.map((item) => item.seq as number));
 	}
 	assert.deepEqual(forward, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "has_newer visits every event exactly once, in order");
 
 	const backward: number[] = [];
-	current = (await listData(session, { query: "needle", limit: 3 }));
+	current = (await listData(session, { limit: 3 }));
 	assert.deepEqual(current.items.map((item) => item.seq), [8, 9, 10]);
 	assert.equal(current.has_older, true);
 	backward.push(...current.items.map((item) => item.seq as number));
 	while (current.has_older) {
 		const cursor = { before: current.items[0]!.seq };
-		current = (await listData(session, { query: "needle", ...cursor, limit: 3 }));
+		current = (await listData(session, { ...cursor, limit: 3 }));
 		backward.push(...current.items.map((item) => item.seq as number));
 	}
 	assert.deepEqual(backward, [8, 9, 10, 5, 6, 7, 2, 3, 4, 1], "has_older walks back with no duplicates and no gaps");
@@ -701,7 +706,7 @@ test("query previews start at case-insensitive literal matches and offsets read 
 	const ctx = context(session);
 	const prefix = "😀İ".repeat(1000);
 	appendText(session, "user", prefix + "NeEdLe.* trailing");
-	const found = (await listData(session, { query: ["absent", "needle.*"], max_chars_per_item: 8 }));
+	const found = (await searchData(session, { query: ["absent", "needle.*"], max_chars_per_item: 8 }));
 	assert.equal(found.items.length, 1);
 	const hit = found.items[0]!;
 	assert.equal(hit.offset_chars, 2000);
@@ -713,12 +718,12 @@ test("query previews start at case-insensitive literal matches and offsets read 
 	const listed = (await listData(session, { max_chars_per_item: 8 }));
 	assert.equal(listed.items.length, 1);
 	assert.equal("offset_chars" in listed.items[0]!, false, "a list preview reports no match offset");
-	const atStart = (await listData(session, { query: "😀", max_chars_per_item: 4 }));
+	const atStart = (await searchData(session, { query: "😀", max_chars_per_item: 4 }));
 	const zero = atStart.items[0]!;
 	assert.equal(zero.offset_chars, 0, "a match at the document start reports an explicit zero offset");
 	assert.equal(zero.content, "😀İ😀İ", "an explicit zero offset still previews from the document start");
 	assert.equal(zero.truncated, true);
-	assert.deepEqual((await listData(session, { query: "needle.+" })).items, []);
+	assert.deepEqual((await searchData(session, { query: "needle.+" })).items, []);
 });
 
 test("history_read paginates one document with an accurate limit and a bounded byte cap", async () => {
@@ -779,7 +784,7 @@ test("historyDocument is one deterministic projection of the facts, with no UI h
 	assert.equal(historyDocument(tool).includes("offset_chars"), false);
 	assert.equal(historyDocument(tool).includes("seq "), false, "the document carries no UI identity block");
 
-	const found = await historyList.execute({ query: "NEEDLE" }, projection);
+	const found = await historySearch.execute({ query: "NEEDLE" }, projection);
 	assert.equal(found.ok, true);
 	if (found.ok) {
 		const hit = found.data.items[0] as { seq: number; offset_chars?: number };

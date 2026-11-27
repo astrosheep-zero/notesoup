@@ -4,20 +4,14 @@ import { compileSearchQueries, earliestMatchOffsetChars, prefixFit } from "../te
 import { eventDocument, eventTimestampMs, filteredItems, matchesFilter, visibleItem, MAX_FOLD_TOOL_NAMES, MAX_FOLD_TOOL_NAME_CHARS, type HistoryEvent, type HistoryFilter, type HistoryFoldedRow, type HistoryPageItem, type HistoryProjection, type HistoryRole } from "./history.js";
 
 type Candidate = { event: HistoryEvent; session?: string; matchOffset?: number; preview?: HistoryPageItem; before?: HistoryFoldedRow; neighbors?: { events: HistoryEvent[]; index: number } };
-type PreparedSelection = { candidates: Candidate[]; tail?: HistoryFoldedRow; multi?: boolean; discarded?: boolean; forward?: boolean };
-const multiPages = new WeakSet<HistoryPage>();
-export function isMultiPage(page: HistoryPage): boolean { return multiPages.has(page); }
-export function markMultiPage(page: HistoryPage): HistoryPage {
-	multiPages.add(page);
-	return page;
-}
-
-export type HistorySelection = HistoryFilter & { session?: string; limit?: number; query?: string[]; context?: number };
+type PreparedSelection = { candidates: Candidate[]; tail?: HistoryFoldedRow; discarded?: boolean; forward?: boolean };
+type TimelineSelection = HistoryFilter & { limit?: number };
+export type HistorySelection = TimelineSelection & { query?: string[]; context?: number };
 
 /** One whole page payload, before it becomes an outcome. */
 export type HistoryPage = { notice?: string; items: HistoryPageItem[]; folded_after?: HistoryFoldedRow; has_older: boolean; has_newer: boolean };
 /** A caller's budget rejected even the shortest page; tool limits and refusal copy belong to the caller. */
-export type HistoryPageResult = Outcome<HistoryPage> | { ok: false; pageTooLarge: { count: number; multi: boolean } };
+export type HistoryPageResult = Outcome<HistoryPage> | { ok: false; pageTooLarge: true };
 
 /** Shorten preview text first; omit an oversized tool name rather than invent a partial name. */
 function truncateHistoryItem(item: HistoryPageItem, fits: (candidate: HistoryPageItem) => boolean): HistoryPageItem {
@@ -35,7 +29,7 @@ function truncateHistoryItem(item: HistoryPageItem, fits: (candidate: HistoryPag
 }
 
 /** Summarize one already ordered gap; omitted tool names never change its exact count. */
-function foldedRun(events: HistoryEvent[], session?: string): HistoryFoldedRow | undefined {
+function foldedRun(events: HistoryEvent[]): HistoryFoldedRow | undefined {
 	if (events.length === 0) return undefined;
 	const counts = new Map<string, number>();
 	for (const event of events) {
@@ -46,15 +40,14 @@ function foldedRun(events: HistoryEvent[], session?: string): HistoryFoldedRow |
 	const entries = [...counts].filter(([name]) => name.length <= MAX_FOLD_TOOL_NAME_CHARS).slice(0, MAX_FOLD_TOOL_NAMES);
 	// fromEntries preserves __proto__ as an ordinary key without mutating the prototype.
 	const tools = Object.fromEntries(entries);
-	return { ...(session === undefined ? {} : { session }), first_seq: events[0]!.seq, last_seq: events.at(-1)!.seq, count: events.length, tools };
+	return { first_seq: events[0]!.seq, last_seq: events.at(-1)!.seq, count: events.length, tools };
 }
 
 // Tool/thinking-only envelopes are not dialogue, even with explicit roles.
 const visible = (event: HistoryEvent) => (event.role !== "user" && event.role !== "assistant") || eventDocument(event) !== "";
 
-function* queryHits(projection: HistoryProjection, params: HistorySelection, session?: string, compiled?: readonly RegExp[]): Generator<Candidate> {
-	const { query, context } = params;
-	const patterns = compiled ?? compileSearchQueries(query!);
+function* queryHits(projection: HistoryProjection, params: HistorySelection, patterns: readonly RegExp[], session?: string): Generator<Candidate> {
+	const { context } = params;
 	const events = filteredItems(projection, context ? {} : params).filter(visible);
 	for (const [index, event] of events.entries()) {
 		if (context && !matchesFilter(event, params)) continue;
@@ -63,19 +56,18 @@ function* queryHits(projection: HistoryProjection, params: HistorySelection, ses
 	}
 }
 
-function prepareSelection(projection: HistoryProjection, params: HistorySelection): PreparedSelection {
-	const { query, roles, session } = params;
-	if (query) return { candidates: [...queryHits(projection, params, session)] };
+function prepareSelection(projection: HistoryProjection, params: TimelineSelection): PreparedSelection {
+	const { roles } = params;
 	const candidates: Candidate[] = [];
 	let run: HistoryEvent[] = [];
 	for (const event of filteredItems(projection, params).filter(visible)) {
 		if (!roles && (event.role === "tool" || event.role === "context")) run.push(event);
 		else {
-			candidates.push({ event, session, before: foldedRun(run, session) });
+			candidates.push({ event, before: foldedRun(run) });
 			run = [];
 		}
 	}
-	return { candidates, tail: foldedRun(run, session) };
+	return { candidates, tail: foldedRun(run) };
 }
 
 /** Assemble only the admitted interval. Edge folds belong only to a page reaching that edge. */
@@ -87,16 +79,15 @@ function pageData(prepared: PreparedSelection, start: number, end: number, maxCh
 		const item = preview ?? (candidate.preview ??= { ...visibleItem(candidate.event, maxChars, candidate.matchOffset), ...(candidate.session === undefined ? {} : { session: candidate.session }) });
 		items.push(candidate.before && (index > start || start === 0) ? { ...item, folded_before: candidate.before } : item);
 	}
-	const page = {
+	return {
 		items,
 		...(end === candidates.length && tail ? { folded_after: tail } : {}),
 		has_older: (start > 0 && start < end) || (!!prepared.discarded && !prepared.forward),
 		has_newer: (end < candidates.length && start < end) || (!!prepared.discarded && !!prepared.forward),
 	};
-	return prepared.multi ? markMultiPage(page) : page;
 }
 
-export function selectPage(projection: HistoryProjection, params: HistorySelection, fits: (page: HistoryPage) => boolean, maxChars: number): HistoryPageResult {
+export function selectPage(projection: HistoryProjection, params: TimelineSelection, fits: (page: HistoryPage) => boolean, maxChars: number): HistoryPageResult {
 	return selectPrepared(prepareSelection(projection, params), params, fits, maxChars);
 }
 
@@ -146,21 +137,14 @@ export function sessionRepresentative(projection: HistoryProjection, scoped: His
 		?? events.at(-1);
 }
 
-function eventTime(timestamp?: string | null): number {
-	const at = Date.parse(timestamp ?? "");
-	return Number.isNaN(at) ? -Infinity : at;
-}
-function candidateTime(event: HistoryEvent): number {
-	const at = eventTimestampMs(event);
-	return Number.isNaN(at) ? -Infinity : at;
-}
-const compareCorpus = (a: Candidate, b: Candidate) => candidateTime(a.event) - candidateTime(b.event) || a.session!.localeCompare(b.session!) || a.event.seq - b.event.seq;
+const earliestIfUntimed = (at: number) => Number.isNaN(at) ? -Infinity : at;
+const compareCorpus = (a: Candidate, b: Candidate) => earliestIfUntimed(eventTimestampMs(a.event)) - earliestIfUntimed(eventTimestampMs(b.event)) || (a.session ?? "").localeCompare(b.session ?? "") || a.event.seq - b.event.seq;
 
 /** Fill the remaining budget nearest first. Shared session/seq keys merge overlapping windows. */
 function addContext(page: HistoryPage, hits: Candidate[], radius: number, fits: (page: HistoryPage) => boolean, maxChars: number): void {
 	const key = (session: string | undefined, seq: number) => `${session ?? ""}\0${seq}`;
 	const seen = new Set(page.items.map(item => key(item.session, item.seq)));
-	const compare = (a: HistoryPageItem, b: HistoryPageItem) => (isMultiPage(page) ? eventTime(a.created_at) - eventTime(b.created_at) || a.session!.localeCompare(b.session!) : 0) || a.seq - b.seq;
+	const compare = (a: HistoryPageItem, b: HistoryPageItem) => earliestIfUntimed(Date.parse(a.created_at ?? "")) - earliestIfUntimed(Date.parse(b.created_at ?? "")) || (a.session ?? "").localeCompare(b.session ?? "") || a.seq - b.seq;
 	for (let distance = 1; distance <= radius; distance++) {
 		let found = false;
 		for (const { neighbors, session } of hits) {
@@ -218,55 +202,48 @@ export class CorpusCollector {
 	/** Admit an already selected strict overview event without selecting it a second time. */
 	addRepresentative(session: string, event: HistoryEvent | undefined): boolean {
 		if (!event) return false;
-		this.admit({ session, event });
+		this.admit({ session: session || undefined, event });
 		return true;
 	}
 
 	/** Returns whether this session contributes an overview representative. */
 	add(session: string, projection: HistoryProjection): boolean {
-		if (this.scoped.query === undefined) return this.addRepresentative(session, sessionRepresentative(projection, this.scoped));
-		for (const hit of queryHits(projection, this.scoped, session, this.compiledQuery)) this.admit(hit);
+		if (!this.compiledQuery) return this.addRepresentative(session, sessionRepresentative(projection, this.scoped));
+		for (const hit of queryHits(projection, this.scoped, this.compiledQuery, session || undefined)) this.admit(hit);
 		return true;
 	}
 
 	page(fits: (page: HistoryPage) => boolean, maxChars: number, unvisited = false): HistoryPageResult {
-		return selectPrepared({ candidates: this.candidates, multi: true, discarded: this.discarded || unvisited, forward: !!this.scoped.after }, this.scoped, fits, maxChars);
+		const result = selectPrepared({ candidates: this.candidates, discarded: this.discarded || unvisited, forward: !!this.scoped.after }, this.scoped, fits, maxChars);
+		if (result.ok && this.compiledQuery && this.scoped.context) {
+			const count = result.data.items.length;
+			const hits = this.scoped.after ? this.candidates.slice(0, count) : this.candidates.slice(this.candidates.length - count);
+			addContext(result.data, hits, this.scoped.context, fits, maxChars);
+		}
+		return result;
 	}
 }
 
-function selectPrepared(prepared: PreparedSelection, scoped: HistorySelection, fits: (page: HistoryPage) => boolean, maxChars: number): HistoryPageResult {
+function selectPrepared(prepared: PreparedSelection, scoped: TimelineSelection, fits: (page: HistoryPage) => boolean, maxChars: number): HistoryPageResult {
 	const { candidates } = prepared;
-	// Grow a contiguous interval from the requested end; even a byte-limited newest page stays ascending.
+	// Keep a contiguous interval from the requested end, always presented oldest first.
 	const newest = scoped.after === undefined;
-	const limit = Math.max(1, scoped.limit ?? 20);
-	const maxCount = Math.min(limit, candidates.length);
-	const bounds = (count: number): [number, number] => newest ? [candidates.length - count, candidates.length] : [0, count];
-	let [start, end] = bounds(0);
-	if (maxCount > 0) {
-		const [fullStart, fullEnd] = bounds(maxCount);
-		if (fits(pageData(prepared, fullStart, fullEnd, maxChars))) {
-			start = fullStart;
-			end = fullEnd;
-		} else {
-			let low = 0, high = maxCount - 1;
-			while (low < high) {
-				const mid = Math.ceil((low + high) / 2);
-				const [s, e] = bounds(mid);
-				if (fits(pageData(prepared, s, e, maxChars))) low = mid;
-				else high = mid - 1;
-			}
-			if (low > 0) {
-				[start, end] = bounds(low);
-			} else {
-				[start, end] = bounds(1);
-				const candidate = candidates[start]!;
-				if (!candidate.preview) pageData(prepared, start, end, maxChars);
-				candidate.preview = truncateHistoryItem(candidate.preview!, (preview) => fits(pageData(prepared, start, end, maxChars, preview)));
-			}
+	const start = (count: number) => newest ? candidates.length - count : 0;
+	const pageFor = (count: number, preview?: HistoryPageItem) => pageData(prepared, start(count), start(count) + count, maxChars, preview);
+	let count = Math.min(Math.max(1, scoped.limit ?? 20), candidates.length);
+	if (count > 0 && !fits(pageFor(count))) {
+		let low = 0, high = count - 1;
+		while (low < high) {
+			const mid = Math.ceil((low + high) / 2);
+			if (fits(pageFor(mid))) low = mid;
+			else high = mid - 1;
+		}
+		count = Math.max(1, low);
+		if (low === 0) {
+			const candidate = candidates[start(1)]!;
+			candidate.preview = truncateHistoryItem(candidate.preview!, preview => fits(pageFor(1, preview)));
 		}
 	}
-	const page = pageData(prepared, start, end, maxChars);
-	if (!fits(page)) return { ok: false, pageTooLarge: { count: page.items.length, multi: prepared.multi === true } };
-	if (scoped.context) addContext(page, candidates.slice(start, end), scoped.context, fits, maxChars);
-	return success(page);
+	const page = pageFor(count);
+	return fits(page) ? success(page) : { ok: false, pageTooLarge: true };
 }

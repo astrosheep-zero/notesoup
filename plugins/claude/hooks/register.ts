@@ -620,7 +620,7 @@ async function callNotesTool($: Engine, state: ResetState, e: ToolCallInput): Pr
     if (state.flow.requestReset({ lastWord, terminate: terminate === true })) state.continuation = undefined
     return { result: `Brain reset requested. This tool batch will finish, then the turn stops before its next model request unless it has new user input to handle. Your notes and sticky note survive the reset.${state.flow.request!.resume ? " You will continue in a fresh window after the reset." : " No automatic continuation will be submitted."}` }
   }
-  const history = name === "history_list" || name === "history_read"
+  const history = name === "history_list" || name === "history_search" || name === "history_read"
   if (history && agentId !== undefined) return errorResult("history is unavailable for subagents; main-session history is not their transcript")
   const result = await run($, { op: "tool", tool: name, params, identity, history: state.history }, history ? HISTORY_TIMEOUT_MS : TIMEOUT_MS)
   if (!result.ok) return errorResult(result.error)

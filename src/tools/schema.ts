@@ -1,7 +1,7 @@
 import { Type, type TSchema } from "typebox";
 import { Errors } from "typebox/value";
 import { HistoryRoleSchema } from "../history/history.js";
-export const historyRoles = () => Type.Optional(Type.Array(HistoryRoleSchema, { minItems: 1, description: "Only these voices: user, assistant, tool, context. Without roles or query, tool and context runs fold into one line." }));
+export const historyRoles = (foldsWithoutRoles = false) => Type.Optional(Type.Array(HistoryRoleSchema, { minItems: 1, description: "Include only these roles: user, assistant, tool, context." + (foldsWithoutRoles ? " Omit roles to fold tool and context runs." : "") }));
 
 /** First parameter violation; skip false subschemas so additionalProperties can name the field. */
 export function paramProblem(schema: TSchema, params: unknown): string {

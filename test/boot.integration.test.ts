@@ -73,7 +73,7 @@ test("custom reset marker removes old provider context while history remains sea
 	assert.ok(oldSeq);
 	const read = resultText(await call(captured, "history_read", { seq: oldSeq }, ctx));
 	assert.match(read, /OLD-UNIQUE-TRANSCRIPT/);
-	const found = resultText(await call(captured, "history_list", { query: "needle" }, ctx));
+	const found = resultText(await call(captured, "history_search", { query: "needle" }, ctx));
 	assert.match(found, new RegExp(`seq ${oldSeq} \\| user`));
 	assert.match(found, /\bneedle\b/);
 });

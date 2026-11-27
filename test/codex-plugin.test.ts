@@ -184,7 +184,7 @@ test("a copied plugin without src or node_modules still initializes and lists al
 	const client = await connect(t, data, join(copy, "dist/codex/notesoup.js"));
 	const listed = await client.listTools();
 	assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), [
-		"history_list", "history_read",
+		"history_list", "history_read", "history_search",
 		"notes_list", "notes_read", "notes_update", "notes_write",
 	]);
 	for (const tool of listed.tools) {
@@ -215,14 +215,14 @@ test("bundled Codex MCP reads another harness and wildcard results retain their 
 	const read = await call(client, { name: "history_read", arguments: { session: "pi:foreign", seq: 1 }, _meta: metaFor(ROOT, ROOT) });
 	assert.equal(read.isError, undefined, textOf(read));
 	assert.match(plainText(read), /^session pi:foreign-pi \| seq 1 \| user/);
-	const list = await call(client, { name: "history_list", arguments: { session: "*", query: "needle" }, _meta: metaFor(ROOT, ROOT) });
+	const list = await call(client, { name: "history_search", arguments: { session: "*", query: "needle" }, _meta: metaFor(ROOT, ROOT) });
 	assert.equal(list.isError, undefined, textOf(list));
-	assert.match(plainText(list), new RegExp(`session codex:${ROOT} \\| seq`));
-	assert.match(plainText(list), /session pi:foreign-pi \| seq/);
+	assert.match(plainText(list), new RegExp(`=== session codex:${ROOT} ===\nseq`));
+	assert.match(plainText(list), /=== session pi:foreign-pi ===\nseq/);
 	assert.doesNotMatch(plainText(list), /→ more (older|newer)/);
-	const limited = await call(client, { name: "history_list", arguments: { session: "*", query: "needle", limit: 1 }, _meta: metaFor(ROOT, ROOT) });
+	const limited = await call(client, { name: "history_search", arguments: { session: "*", query: "needle", limit: 1 }, _meta: metaFor(ROOT, ROOT) });
 	assert.match(plainText(limited), /→ more older results/);
-	assert.equal((plainText(limited).match(/^session .* \| seq \d+ \|/gm) ?? []).length, 1, "the limit bounds the page to one item");
+	assert.equal((plainText(limited).match(/^seq \d+ \|/gm) ?? []).length, 1, "the limit bounds the page to one item");
 	const invalid = await call(client, { name: "history_read", arguments: { session: "*", seq: 1 }, _meta: metaFor(ROOT, ROOT) });
 	assert.equal(errorCode(invalid), "invalid_session");
 });

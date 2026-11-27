@@ -9,7 +9,7 @@ import { readCodexHistory } from "../src/history/codex.js";
 import { readCodexTranscriptState } from "../src/history/codex-transcript.js";
 import { createCodexTranscriptReader } from "../src/history/codex-transcript.js";
 import { allItems, eventDocument } from "../src/history/history.js";
-import { historyList, historyRead } from "../src/tools/history.js";
+import { historyList, historySearch, historyRead } from "../src/tools/history.js";
 
 /* Producer-shaped synthetic fixtures, not captured/private transcripts.
  * Frozen official rust-v0.160.1, d27764b82f7118f674371e6d6e76271d9d606edb:
@@ -185,7 +185,7 @@ test("root: raw messages, top-level envelope metadata, native tool pairing and n
 	const omitted = await historyRead.execute({ seq: 6 }, projection);
 	assert.ok(!omitted.ok);
 	assert.equal(omitted.error.code, "unknown_seq");
-	const page = await historyList.execute({ query: "printf output" }, projection);
+	const page = await historySearch.execute({ query: "printf output" }, projection);
 	assert.ok(page.ok);
 	assert.equal(page.data.items.length, 1);
 	assert.equal(page.data.items[0]?.seq, 7);

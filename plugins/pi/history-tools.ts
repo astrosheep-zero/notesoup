@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { historyList, historyRead } from "../../src/tools/history.js";
+import { historyList, historySearch, historyRead } from "../../src/tools/history.js";
 import { historyFromSession } from "./history.js";
 import { localHistoryCorpus } from "../../src/history/local.js";
 import type { SessionReader } from "./session-reader.js";
@@ -13,5 +13,6 @@ function historyContext(ctx: SessionReader) {
 /** Register the two deferred history operations; the adapter allocates addresses and supplies them. */
 export function registerHistoryTools(pi: ExtensionAPI) {
 	registerOperation(pi, historyList, (params, ctx) => historyList.execute(params, historyContext(ctx)), HISTORY_NAMESPACE, undefined, "deferred");
+	registerOperation(pi, historySearch, (params, ctx) => historySearch.execute(params, historyContext(ctx)), HISTORY_NAMESPACE, undefined, "deferred");
 	registerOperation(pi, historyRead, (params, ctx) => historyRead.execute(params, historyContext(ctx)), HISTORY_NAMESPACE, undefined, "deferred");
 }

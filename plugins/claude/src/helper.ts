@@ -4,7 +4,7 @@ import type { Static, TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { paramProblem } from "../../../src/tools/schema.js";
 import { notesList, notesRead, notesUpdate, notesWrite } from "../../../src/tools/notes.js";
-import { historyList, historyRead, type HistoryTextWrapper } from "../../../src/tools/history.js";
+import { historyList, historySearch, historyRead, type HistoryTextWrapper } from "../../../src/tools/history.js";
 import { localHistoryCorpus, type LocalHistoryOptions } from "../../../src/history/local.js";
 import { readClaudeHistory, type ClaudeHistorySource } from "./history.js";
 import { loadNotesSnapshot } from "../../../src/boot/snapshot.js";
@@ -58,6 +58,7 @@ const OPERATIONS: Record<string, BoundOperation<[NotesToolContext]>> = {
 
 const HISTORY_OPERATIONS = {
 	history_list: boundOperation(historyList),
+	history_search: boundOperation(historySearch),
 	history_read: boundOperation(historyRead),
 };
 function historySource(value: unknown, sessionId: string): ClaudeHistorySource {

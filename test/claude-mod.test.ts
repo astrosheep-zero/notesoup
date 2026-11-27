@@ -165,7 +165,7 @@ test("Claude notes survive removal of the session's worktree cwd", async (t) => 
 
 test("Claude helper exposes the shared notes/history schemas", async () => {
   const schemas = await dispatch({ op: "schemas" }) as Array<{ name: string; description: string; inputSchema: { type: string } }>;
-  assert.deepEqual(schemas.map((schema) => schema.name), ["notes_write", "notes_update", "notes_read", "notes_list", "history_list", "history_read"]);
+  assert.deepEqual(schemas.map((schema) => schema.name), ["notes_write", "notes_update", "notes_read", "notes_list", "history_list", "history_search", "history_read"]);
   assert.ok(schemas.every((schema) => schema.description.length > 20 && schema.inputSchema.type === "object"));
 });
 
@@ -199,7 +199,7 @@ test("Claude helper rejects malformed or unknown requests", async () => {
   const malformed = JSON.parse(await handleLine("not json")) as { ok: boolean; error: string };
   assert.equal(malformed.ok, false);
   assert.match(malformed.error, /Unexpected|malformed/);
-  const unknown = JSON.parse(await handleLine(JSON.stringify({ op: "tool", tool: "history_search", identity, params: {} }))) as { ok: boolean; error: string };
+  const unknown = JSON.parse(await handleLine(JSON.stringify({ op: "tool", tool: "history_unknown", identity, params: {} }))) as { ok: boolean; error: string };
   assert.equal(unknown.ok, false);
   assert.equal(unknown.error, "unknown tool");
 });
@@ -392,7 +392,7 @@ test("Claude Mod helper runs from a standalone copied plugin directory", () => {
     })) as { ok: boolean; result?: Array<{ name: string }>; error?: string };
     const schemas = run('{"op":"schemas"}');
     assert.equal(schemas.ok, true);
-    assert.equal(schemas.result?.length, 6);
+    assert.equal(schemas.result?.length, 7);
     assert.equal(run("not json").ok, false);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
@@ -598,7 +598,7 @@ test("Claude Mod hook delivers the helper's shared text, and marks only a refusa
   const handlers = new Map<string, HookHandler>();
   hooks.register((event, handler) => handlers.set(event, handler));
   await handlers.get("session.start")!(host, { cwd: home, isInteractive: true }, async (event: unknown) => event);
-  assert.deepEqual(registered.map((spec) => spec.name), ["empty_brain", "notes_write", "notes_update", "notes_read", "notes_list", "history_list", "history_read"]);
+  assert.deepEqual(registered.map((spec) => spec.name), ["empty_brain", "notes_write", "notes_update", "notes_read", "notes_list", "history_list", "history_search", "history_read"]);
   for (const spec of registered) {
     assert.equal(spec.isDeferred, false, `${spec.name} is available from the start without tool search`);
     assert.ok(spec.description.length > 20);
@@ -1966,7 +1966,9 @@ test("Claude history keeps classic transcript_path across startup, confirms appe
   assert.doesNotMatch(listed.result, /another branch/);
   const boot = await invoke("prompt.context", {}, { blocks: [] }) as { blocks: Array<{ text: string }> };
   assert.match(boot.blocks[0]!.text, /mcp__notesoup__history_\*/);
-  const subagent = await call("history_list", {}, "worker");
+  const search = await call("history_search", { query: "startup injection" });
+  assert.match(search.result, /startup injection/);
+  const subagent = await call("history_search", {}, "worker");
   assert.equal(subagent.isError, true);
   assert.match(subagent.result, /unavailable for subagents/);
   // Subagent classic payloads/append results must not overwrite the main binding.
@@ -1985,6 +1987,7 @@ test("Claude history keeps classic transcript_path across startup, confirms appe
   await call("notes_list");
   assert.equal(budgets.get("history_list"), 120_000);
   assert.equal(budgets.get("history_read"), 120_000);
+  assert.equal(budgets.get("history_search"), 120_000);
   assert.equal(budgets.get("notes_list"), 10_000);
   assert.equal(budgets.get("history_state"), 10_000);
 });

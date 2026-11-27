@@ -200,7 +200,7 @@ export function nestedCallSummary(event: HistoryEvent): { nested_calls?: NestedC
 }
 
 /** A run of tool/context events the conversation view replaces with counts. */
-export type HistoryFoldedRow = { session?: string; first_seq: number; last_seq: number; count: number; tools: Record<string, number> };
+export type HistoryFoldedRow = { first_seq: number; last_seq: number; count: number; tools: Record<string, number> };
 
 /** Stable identity and a verbatim preview, starting at the search match when present. */
 export type HistoryPageItem = ToolSummary & {

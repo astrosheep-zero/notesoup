@@ -96,13 +96,11 @@ refer to the same slice.
 
 ### History
 
-`history_list` takes exclusive `after` and `before` bounds. Each accepts a seq (an integer or a digit-only string) or an ISO 8601 time (UTC when no offset is given). With `after`, `limit` counts forward (`after: 0` starts at the oldest event); without it, `limit` counts back from the newest eligible end. Both bounds define a range. Rows always come back oldest first.
+- `history_list` browses a single timeline, in ascending seq order. `after` and `before` are exclusive integer seqs. With `after`, page forward (`after: 0` starts at the beginning); otherwise take the newest eligible events. Follow `→ older` or `→ newer` to keep paging with the same options. Without `roles`, tool/context runs fold and don't count against `limit`; use `→ expand` to see them.
+- `history_search` finds literal, case-insensitive text (a list means any match), including tool arguments and output. Search one session or a wildcard such as `*`. Omit `query` for one representative event per session. Use exclusive ISO 8601 `since` / `until` bounds (UTC without an offset); without `since` take the newest matches. `context: N` adds visible neighbors on either side of a hit, even outside its filters, without consuming `limit`. If more results exist, narrow the time range, query, roles or session pattern.
+- `history_read` opens one event using `seq`, the session shown above it if any, and the preview offset if shown. Follow `offset_chars` to continue a long read. Concatenate text slices without headers or footers before parsing any recorded arguments.
 
-With a non-empty `query`, `context: N` includes up to N events on each side of each hit, from the same session’s visible events. `after`, `before`, and `roles` limit hits, not their neighbors. Rows marked `search context` do not count toward `limit`; overlapping windows merge and the same output budget applies. Follow the displayed older/newer paging recipes for a single session, preserving your search filters. Wildcard pages suggest narrowing by time, query, roles or session pattern instead. Only single-session browsing without roles folds tool/context runs. Folded runs do not count toward the event limit.
-
-The history limit includes any host-specific notices. If a history page still cannot fit, it refuses with `page_too_large`; narrow the request and try again.
-
-A history read can stop anywhere in the event document, including inside serialized arguments; concatenate its verbatim text slices (without presentation headers or continuation footers) before parsing any arguments.
+Both list and search default to 20 events or hits/sessions, with a 32 KiB UTF-8 text limit including session headings, notices and footers. Limit previews with `max_chars_per_item`; if a page cannot fit, narrow your request or read a single event.
 
 ## Ownership
 

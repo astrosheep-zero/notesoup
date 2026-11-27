@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { resolveProjectNamespace } from "../src/notes/project-namespace.js";
 import { NOTES_PROTOCOL_CLOSE_TAG, WINDOW_IDENTITY_CLOSE_TAG, WINDOW_IDENTITY_OPEN_TAG } from "../src/boot/text.js";
 import { notesList, notesRead, notesUpdate, notesWrite } from "../src/tools/notes.js";
-import { historyList, historyRead } from "../src/tools/history.js";
+import { historyList, historySearch, historyRead } from "../src/tools/history.js";
 import { notesToolContext } from "../src/tools/notes-context.js";
 import { success } from "../src/result.js";
 import { createNotesStore } from "../src/notes/index.js";
@@ -30,7 +30,7 @@ function code(expected: string) { return (error: unknown) => (error as { code?: 
 
 test("dsh preserves shared tool and parameter descriptions verbatim", async t => {
 	const { ctx } = await dshFixture(t);
-	for (const operation of [notesWrite, notesUpdate, notesRead, notesList, historyList, historyRead]) {
+	for (const operation of [notesWrite, notesUpdate, notesRead, notesList, historyList, historySearch, historyRead]) {
 		const registered = ctx.tools.get(operation.name)!;
 		assert.equal(registered.description, operation.description);
 		if (operation.name === "notes_read") assert.notDeepEqual(registered.output?.schema, { type: "string" });
@@ -51,10 +51,10 @@ test("dsh registered tools query other DSH sessions and foreign Pi files through
 	const reader = await create(undefined, "reader"), target = await create(undefined, "target");
 	target.session.append("user/message", prompt("DSH needle"), { surfaceOp: "append" });
 	const invoke = (name: string, args: Record<string, unknown>) => ctx.tools.execute({ name, arguments: args, agent: reader, callId: ToolCallId("cross-session"), signal: new AbortController().signal });
-	const listed = await invoke("history_list", { session: "dsh:tar", query: "needle" });
+	const listed = await invoke("history_search", { session: "dsh:tar", query: "needle" });
 	assert.equal(listed.isError, false, JSON.stringify(listed));
 	assert.equal(typeof listed.value, "string");
-	const header = /^session dsh:target \| seq (\d+) \| user$/m.exec(listed.value as string);
+	const header = /^=== session dsh:target ===\nseq (\d+) \| user$/m.exec(listed.value as string);
 	assert.ok(header);
 	const read = await invoke("history_read", { session: "dsh:target", seq: Number(header[1]) });
 	assert.equal(read.isError, false);
@@ -62,10 +62,10 @@ test("dsh registered tools query other DSH sessions and foreign Pi files through
 	const foreign = await invoke("history_read", { session: "pi:foreign", seq: 1 });
 	assert.equal(foreign.isError, false);
 	assert.match(foreign.value as string, /^session pi:foreign-pi \| seq 1 \| user/);
-	const across = await invoke("history_list", { session: "*", query: "needle" });
+	const across = await invoke("history_search", { session: "*", query: "needle" });
 	assert.equal(across.isError, false, JSON.stringify(across));
-	assert.match(across.value as string, /^session dsh:target \| seq /m);
-	assert.match(across.value as string, /^session pi:foreign-pi \| seq /m);
+	assert.match(across.value as string, /^=== session dsh:target ===\nseq /m);
+	assert.match(across.value as string, /^=== session pi:foreign-pi ===\nseq /m);
 });
 
 test("dsh boot freezes across note writes, rotates before the next wire request, and keeps raw history", async (t) => {
@@ -161,7 +161,7 @@ test("dsh native fork rebinds boot and notes tools to the child without changing
 	const read = await ctx.tools.execute({ name: "notes_read", arguments: { address: "child-handoff.md" }, agent: child, callId: ToolCallId("fork-note"), signal: new AbortController().signal });
 	assert.equal(read.isError, false);
 	if (!read.isError) assert.equal((read.value as { text: string }).text, "child-only recovery");
-	const history = await ctx.tools.execute({ name: "history_list", arguments: { query: "inherited conversation before reset", roles: ["user"] }, agent: child, callId: ToolCallId("fork-history"), signal: new AbortController().signal });
+	const history = await ctx.tools.execute({ name: "history_search", arguments: { query: "inherited conversation before reset", roles: ["user"] }, agent: child, callId: ToolCallId("fork-history"), signal: new AbortController().signal });
 	assert.equal(history.isError, false);
 	if (!history.isError) {
 		assert.match(history.value as string, /inherited conversation before reset/);
@@ -377,7 +377,7 @@ test("dsh explicit resets survive auto:false; shared tool reads and expected err
 	assert.equal(engine.windows.get(agent.session).snapshot.window, 1);
 	assert.equal(engine.automaticListenerPresent, true);
 	const call = (name: string, args: unknown) => ctx.tools.execute({ name, arguments: args, agent, callId: ToolCallId(`test-${name}`), signal: new AbortController().signal });
-	const list = await call("history_list", { query: "keep raw", roles: ["user"] });
+	const list = await call("history_search", { query: "keep raw", roles: ["user"] });
 	assert.equal(list.isError, false);
 	if (!list.isError) {
 		assert.equal(typeof list.value, "string");

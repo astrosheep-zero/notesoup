@@ -3,7 +3,7 @@ import { bindOperation, createNoteTools } from "../../mcp/operations.js";
 import { createToolServer, runToolServer } from "../../mcp/server.js";
 import type { Meta } from "../../mcp/server.js";
 import type { HistoryContext } from "../../../src/history/corpus.js";
-import { historyList, historyRead } from "../../../src/tools/history.js";
+import { historyList, historySearch, historyRead } from "../../../src/tools/history.js";
 import { CodexIdentityError, notesIdentityFor, mcpPluginDataRoot, readBinding, rootSessionIdOf, safeThreadId, turnModel, type ThreadBinding } from "./identity.js";
 import { readCodexHistory } from "../../../src/history/codex.js";
 import { localHistoryCorpus } from "../../../src/history/local.js";
@@ -87,7 +87,7 @@ function toolSet(env: NodeJS.ProcessEnv) {
 		await readNative(binding, rootSessionId, false, meta, env);
 		return { current, corpus: localHistoryCorpus({ env, current: { harness: "codex", id: binding.threadId, load: async () => ({ projection: await current() }) } }) };
 	};
-	return { name: "notesoup", ...createNoteTools(notes, [bindOperation(historyList, history), bindOperation(historyRead, history)], "codex_error") };
+	return { name: "notesoup", ...createNoteTools(notes, [bindOperation(historyList, history), bindOperation(historySearch, history), bindOperation(historyRead, history)], "codex_error") };
 }
 
 export const createServer = (env: NodeJS.ProcessEnv = process.env) => createToolServer(toolSet(env));
