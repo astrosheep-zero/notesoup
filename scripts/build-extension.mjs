@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
 const projections = [
-	["skills/memory/SKILL.md", "plugins/claude/skills/memory/SKILL.md"],
+	["skills/notesoup/SKILL.md", "plugins/claude/skills/notesoup/SKILL.md"],
 	["skills/dream/SKILL.md", "plugins/claude/skills/dream/SKILL.md"],
 	["playbook.md", "plugins/claude/playbook.md"],
 ];

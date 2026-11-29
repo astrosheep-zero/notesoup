@@ -1,9 +1,9 @@
 ---
-name: memory
+name: notesoup
 description: How notesoup's `notes_*` and `history_*` tools fit together — note addresses and notebooks, finding things again, and saving recovery state. Use when the context-window protocol is missing or unclear, or when unsure where a note belongs or how to find something again.
 ---
 
-# Memory
+# Notesoup
 
 Two stores outlive the context window. Anything in neither is lost when the window ends or is wiped.
 

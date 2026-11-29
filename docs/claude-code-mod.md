@@ -26,7 +26,7 @@ Both interactive and headless (`-p` / SDK) resets use `$.command.run({command:"c
 
 A command receipt and prepared boot are not commit evidence. On Claude Code 2.1.319, interactive completion exposes the installed boot through `$.session.messages()`. Headless completion still exposes the old request snapshot and precedes appends, so the worker waits for successful main `session.append` results: a kept compact boundary followed by the unchanged boot with its UUID. A missing or rewritten boot, veto, or rejected command cannot start continuation. Boot acquisition failure vetoes an explicit reset without advancing the window. After commit, a dropped or failed continuation is reported without compacting again. Native command/output rows remain alongside the fresh boot; no compaction model request is made. A Claude dream backend is not implemented, and budget reporting (`get_context_remaining`) remains Pi-only.
 
-The notes tools also serve subagent calls, using the same session identity and shared operations. The plugin exposes the shared memory and dream skills and the dream playbook; the build keeps these copies byte-identical to the canonical files.
+The notes tools also serve subagent calls, using the same session identity and shared operations. The plugin exposes the shared notesoup and dream skills and the dream playbook; the build keeps these copies byte-identical to the canonical files.
 
 ## Persisted history
 

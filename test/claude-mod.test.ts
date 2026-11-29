@@ -1169,8 +1169,8 @@ test("Claude Mod skips the warning when thresholds cannot be resolved", async (t
 
 test("Claude skill projections stay byte-identical to canonical shared files", () => {
   assert.deepEqual(
-    readFileSync(join(process.cwd(), "plugins/claude/skills/memory/SKILL.md")),
-    readFileSync(join(process.cwd(), "skills/memory/SKILL.md")),
+    readFileSync(join(process.cwd(), "plugins/claude/skills/notesoup/SKILL.md")),
+    readFileSync(join(process.cwd(), "skills/notesoup/SKILL.md")),
   );
   assert.deepEqual(
     readFileSync(join(process.cwd(), "plugins/claude/skills/dream/SKILL.md")),
