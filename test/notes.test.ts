@@ -287,6 +287,36 @@ test("edit is body-scoped with named failures and a replace_all escape hatch", a
 	assert.match(frontmatterOnly.message, /edits\[0\]/, "a frontmatter-only anchor is not a body match");
 });
 
+test("per-edit replace_all overrides the call default in one atomic batch", async () => {
+	freshRoot();
+	const session = manager();
+	const captured = makeExtension(session);
+	const ctx = context(session);
+
+	await call(captured, "notes_write", { address: "mixed.md", content: "alpha\nbeta\nbeta\ngamma\ndelta" }, ctx);
+	const mixed = resultText(await call(captured, "notes_update", { address: "mixed.md", edits: [{ oldText: "alpha", newText: "A" }, { oldText: "beta", newText: "B", replace_all: true }] }, ctx));
+	assert.equal(mixed, "updated mixed.md");
+	assert.equal(resultRead(await call(captured, "notes_read", { address: "mixed.md" }, ctx)).content, "A\nB\nB\ngamma\ndelta", "a unique edit and a per-edit replace_all edit run in the same call");
+
+	const file = physicalPath("session", "mixed.md", ctx);
+	const before = readFileSync(file, "utf8");
+	const override = resultTextError(await call(captured, "notes_update", { address: "mixed.md", replace_all: true, edits: [{ oldText: "delta", newText: "D" }, { oldText: "B", newText: "Z", replace_all: false }] }, ctx));
+	assert.equal(override.code, "ambiguous_edit", "edits[].replace_all: false overrides a true call default");
+	assert.match(override.message, /edits\[1\]/, "the refusing edit is the one that opted out");
+	assert.equal(readFileSync(file, "utf8"), before, "the refused batch saves nothing, not even the earlier edit");
+
+	const zero = resultTextError(await call(captured, "notes_update", { address: "mixed.md", edits: [{ oldText: "zzz", newText: "y", replace_all: true }] }, ctx));
+	assert.equal(zero.code, "no_match", "a per-edit replace_all with zero matches still refuses as no_match");
+	assert.equal(resultRead(await call(captured, "notes_read", { address: "mixed.md" }, ctx)).content, "A\nB\nB\ngamma\ndelta", "a zero-match per-edit replace_all leaves the note untouched");
+
+	// The store validates the field itself, so a non-boolean cannot slip through a direct caller.
+	const store = createNotesStore(notesIdentityFromPi(ctx));
+	await assert.rejects(
+		() => store.update("mixed.md", [{ oldText: "A", newText: "x", replaceAll: "yes" as unknown as boolean }]),
+		(error: { code?: string; message?: string }) => error.code === "invalid_edit" && /edits\[0\]\.replaceAll must be a boolean/.test(error.message ?? ""),
+	);
+});
+
 test("nothing-to-do, not-found, atomic batches, and replace_all zero-match are named", async () => {
 	freshRoot();
 	const session = manager();

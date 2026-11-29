@@ -30,7 +30,7 @@ function writeStamp(): number {
 }
 export type NoteMatch = { line: number; text: string; /** Code-point offset into the note body, not into the serialized file. */ offsetChars: number };
 export type NoteSearchRow = { address: string; scope: Scope; path: string; meta: NoteMeta; warnings: string[]; matches: NoteMatch[] };
-export type EditOperation = { oldText: string; newText: string };
+export type EditOperation = { oldText: string; newText: string; replaceAll?: boolean };
 export type WriteOptions = NotePolicyFields & { origin?: Origin; description?: string };
 export type EditOptions = NotePolicyFields & { origin?: Origin; description?: string; crumpled?: boolean; replaceAll?: boolean; renameTo?: string };
 /** Omit glob for current notebooks. A pattern without `@` or `/` matches filenames at any depth. */
@@ -436,14 +436,16 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 				const newText = operation?.newText;
 				if (typeof oldText !== "string" || oldText.length === 0) throw new NoteError("invalid_edit", `edits[${index}].oldText must be a non-empty string.`, { editIndex: index });
 				if (typeof newText !== "string") throw new NoteError("invalid_edit", `edits[${index}].newText must be a string.`, { editIndex: index });
+				if (operation.replaceAll !== undefined && typeof operation.replaceAll !== "boolean") throw new NoteError("invalid_edit", `edits[${index}].replaceAll must be a boolean.`, { editIndex: index });
+				const replaceAll = operation.replaceAll ?? stableOptions.replaceAll ?? false;
 				const lines = matchLineNumbers(next, oldText);
 				if (lines.length === 0) throw new NoteError("no_match", `edits[${index}].oldText isn't in the note${index > 0 ? " (after the earlier edits)" : ""}. Nothing was saved.`, { editIndex: index });
-				if (lines.length > 1 && !stableOptions.replaceAll) {
+				if (lines.length > 1 && !replaceAll) {
 					throw new NoteError("ambiguous_edit", `edits[${index}].oldText appears ${lines.length} times (${anchorLines(lines)}); add surrounding text to pick one, or set replace_all. Nothing was saved.`, { lineNumbers: lines, editIndex: index });
 				}
 				if (oldText !== newText) applied++;
 				// Positional splicing preserves user replacement text byte-for-byte.
-				if (stableOptions.replaceAll) next = next.split(oldText).join(newText);
+				if (replaceAll) next = next.split(oldText).join(newText);
 				else {
 					const matchIndex = next.indexOf(oldText);
 					next = next.substring(0, matchIndex) + newText + next.substring(matchIndex + oldText.length);

@@ -72,6 +72,8 @@ A readonly note refuses mutations with `readonly` until explicitly unlocked with
 
 A note read reports unrecognized frontmatter under `metadata.extra`; a value too large to carry, or past the verbatim budget, is named in place as `[omitted: too large]` under its key, and the value itself stays in the note file. A rename receipt displays both source and destination.
 
+`notes_update` takes `replace_all` for the whole call and `edits[].replace_all` for one edit; a per-edit value overrides the call default for that edit, so one atomic update can mix unique-match edits with multi-occurrence ones.
+
 ### Shared bounds
 
 A result fits within 32 KiB of UTF-8, including the headers, notices and continuation footers

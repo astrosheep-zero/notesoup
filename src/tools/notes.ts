@@ -229,12 +229,16 @@ export const notesWrite = {
 
 export const notesUpdateParameters = Type.Object({
 	address: ADDRESS_PARAMETER,
-	edits: Type.Optional(Type.Array(Type.Object({ oldText: Type.String({ description: "Exact text to replace." }), newText: Type.String({ description: "Replacement text." }) }, { additionalProperties: false }), { description: "Sequential exact replacements; each `oldText` must match once unless `replace_all` is true." })),
+	edits: Type.Optional(Type.Array(Type.Object({
+		oldText: Type.String({ description: "Exact text to replace." }),
+		newText: Type.String({ description: "Replacement text." }),
+		replace_all: Type.Optional(Type.Boolean({ description: "Replace every occurrence for this edit (overrides top-level `replace_all`)." })),
+	}, { additionalProperties: false }), { description: "Sequential exact replacements; each `oldText` must match once unless `replace_all` (per edit or top-level) is true." })),
 	origin: ORIGIN,
 	description: DESCRIPTION_PARAMETER,
 	...POLICY_PARAMETERS,
 	crumpled: CRUMPLED_PARAMETER,
-	replace_all: Type.Optional(Type.Boolean({ description: "Replace every occurrence of `oldText` instead of requiring a unique match." })),
+	replace_all: Type.Optional(Type.Boolean({ description: "Default `replace_all` for edits that omit their own `replace_all`." })),
 	rename_to: Type.Optional(Type.String({ description: "Destination address to move the note to; refuses if a live note exists there." })),
 	cwd: CWD_PARAMETER,
 }, { additionalProperties: false });
@@ -257,7 +261,8 @@ export const notesUpdate = {
 			const store = createNotesStore(identity);
 			// Empty filler is not a request: models that pass every parameter get the edit path.
 			const renameTo = params.rename_to === "" ? undefined : params.rename_to;
-			const { change, moved, meta, warnings } = await store.update(params.address, params.edits, { origin: params.origin, description: params.description, pinned: params.pinned, budget: params.budget, readonly: params.readonly, crumpled: params.crumpled, replaceAll: params.replace_all, renameTo });
+			const edits = params.edits?.map((edit) => ({ oldText: edit.oldText, newText: edit.newText, ...(edit.replace_all === undefined ? {} : { replaceAll: edit.replace_all }) }));
+			const { change, moved, meta, warnings } = await store.update(params.address, edits, { origin: params.origin, description: params.description, pinned: params.pinned, budget: params.budget, readonly: params.readonly, crumpled: params.crumpled, replaceAll: params.replace_all, renameTo });
 			onChange?.(change);
 			const from = noteIdentity(identity, params.address).address;
 			const to = noteIdentity(identity, renameTo ?? params.address);
