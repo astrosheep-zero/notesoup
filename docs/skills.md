@@ -10,7 +10,7 @@ The package provides `/skill:notesoup`, a short self-contained guide to the note
 
 In Pi the session gets three hidden `dream_*` tools; they are not declared to the model and are found with `tool_search` or codemode's `searchTools("dream")`:
 
-- `dream_begin(project?)` opens one project, by default the current one, as in `@projects/<name>/`. It lists that project's notes and every session note whose frontmatter `project` names it, crumpled notes included. While it is open, `notes_write` and `notes_update` may edit those addresses (existing notes only in other sessions), and reads leave no access stamp. Other projects stay read-only.
+- `dream_begin(project?, cwd?)` opens one project, by default the current one, as in `@projects/<name>/`. Pass `cwd` to select a directory's project (relative paths resolve against the host cwd), or `project` to select a slug, but not both. It lists that project's notes and every session note whose frontmatter `project` names it, crumpled notes included. While it is open, `notes_write` and `notes_update` may edit those addresses (existing notes only in other sessions), and reads leave no access stamp. Other projects stay read-only.
 - `dream_forget(address)` permanently deletes one crumpled note within reach; live notes refuse.
 - `dream_end()` closes the dream.
 

@@ -9,6 +9,7 @@ import { trySqliteLock } from "../sqlite-lock.js";
 import { failure, success, type Outcome } from "../result.js";
 import { renderOutcome } from "./result.js";
 import { failureOf, listedFile, renderListData, snapshot, type ListedFile, type Snapshot } from "./notes.js";
+import { notesIdentityForCall, type NotesToolContext } from "./notes-context.js";
 
 /** The one open dream per session; the host owns where it lives. */
 type DreamOpening = { project: string; release: () => void; generation: number };
@@ -55,6 +56,7 @@ const NOT_DREAMING = "No dream is open; call dream_begin first.";
 
 export const dreamBeginParameters = Type.Object({
 	project: Type.Optional(Type.String({ description: "Project slug to dream over (see `notes_list` with `@projects/*/**`). Omit for the current project." })),
+	cwd: Type.Optional(Type.String({ minLength: 1, description: "Treat this directory's project as the current project (cannot be combined with `project`)." })),
 }, { additionalProperties: false });
 
 export type DreamBeginData = Snapshot<ListedFile & { last_accessed: string }> & { project: string; baseline: string } & ProjectReceipt;
@@ -69,11 +71,16 @@ export const dreamBegin = {
 	name: "dream_begin", label: "Dream begin",
 	description: "Open a project's notes (`@projects/<project>/**` and its session notes, live and crumpled) for consolidation after recording a Git baseline. Unlocks writes across those notes until `dream_end`.",
 	parameters: dreamBeginParameters,
-	async execute(params: Static<typeof dreamBeginParameters>, identity: NotesIdentity, state: DreamState): Promise<Outcome<DreamBeginData>> {
+	async execute(params: Static<typeof dreamBeginParameters>, context: NotesToolContext, state: DreamState): Promise<Outcome<DreamBeginData>> {
 		if (state.project !== undefined || state.pending !== undefined) {
 			const project = state.project ?? state.pending?.project;
 			return failure("already_dreaming", `Already dreaming over ${project}; call dream_end before opening another project.`);
 		}
+		if (params.project !== undefined && params.cwd !== undefined) {
+			return failure("invalid_params", "Pass either `project` or `cwd`, not both.");
+		}
+		let identity: NotesIdentity;
+		try { identity = notesIdentityForCall(context, params.cwd); } catch (error) { return failureOf(error); }
 		const project = params.project ?? identity.projectKey;
 		if (project !== identity.projectKey && !projectNamespaces(identity.home).some(namespace => namespace.name === project)) {
 			return failure("not_found", `No project named ${JSON.stringify(project)}; notes_list with glob @projects/*/** shows the names.`);

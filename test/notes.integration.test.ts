@@ -1,7 +1,7 @@
 import { notesIdentityFromPi } from "../plugins/pi/notes/adapter.js";
 import { DEFAULT_BOOT_TOOL_NAMES, renderProtocolBlock } from "../src/boot/text.js";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
@@ -94,6 +94,32 @@ for (const scanFails of [false, true]) {
 		resultText(await call(captured, "dream_end", {}, otherCtx));
 	});
 }
+
+test("dream_begin selects a child repository by relative or absolute cwd", async () => {
+	const session = manager();
+	const captured = makeExtension(session);
+	const ctx = context(session);
+	const child = join(ctx.cwd, "dream-child");
+	mkdirSync(join(child, ".git"), { recursive: true });
+	const home = process.env.NOTESOUP_HOME!;
+	const slug = projectKey(child, home);
+	const childIdentity = { ...notesIdentityFromPi(ctx), projectKey: slug, sessionId: "dream-child-session" };
+	const store = createNotesStore(childIdentity);
+	await store.write("@project/rule", "before");
+	await store.write("checkpoint", "session note");
+	const address = `@projects/${slug}/rule`;
+	assert.equal(resultTextError(await call(captured, "notes_write", { address, content: "blocked" }, ctx)).code, "invalid_scope");
+	for (const cwd of ["dream-child", child]) {
+		const begun = resultText(await call(captured, "dream_begin", { cwd }, ctx));
+		assert.ok(begun.includes(`dreaming over ${slug} (baseline `));
+		assert.ok(begun.includes(`project_root ${realpathSync(child)}`));
+		assert.ok(begun.includes(`${address}.md`));
+		assert.ok(begun.includes("@sessions/dream-child-session/checkpoint.md"));
+		resultText(await call(captured, "notes_write", { address, content: `changed ${cwd}` }, ctx));
+		resultText(await call(captured, "dream_end", {}, ctx));
+		assert.equal(resultTextError(await call(captured, "notes_write", { address, content: "blocked" }, ctx)).code, "invalid_scope");
+	}
+});
 
 test("notes_list browses and searches recent-first snapshots", async () => {
 	const session = manager();
