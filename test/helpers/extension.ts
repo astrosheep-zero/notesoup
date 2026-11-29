@@ -136,6 +136,11 @@ export type SentMessage = {
 	options: { triggerTurn?: boolean } | undefined;
 };
 
+export type CapturedEvents = {
+	on(channel: string, handler: (data: unknown) => void): () => void;
+	emit(channel: string, data: unknown): void;
+};
+
 export type Captured = {
 	tools: Map<string, ToolDefinition>;
 	handlers: Map<string, EventHandler[]>;
@@ -143,6 +148,8 @@ export type Captured = {
 	sent: SentMessage[];
 	contextMessages: unknown[];
 	flags: string[];
+	flagValues: Map<string, boolean | string>;
+	events: CapturedEvents;
 };
 
 export type CommandOptions = Omit<RegisteredCommand, "name" | "sourceInfo">;
@@ -163,11 +170,33 @@ export function manager(persisted = false): SessionManager {
 	return SessionManager.create("/private/tmp/notesoup-test", dir);
 }
 
-export function makeExtension(sessionManager: SessionManager, settingsManager?: SettingsManager): Captured {
-	const captured: Captured = { tools: new Map(), handlers: new Map(), commands: new Map(), sent: [], contextMessages: [], flags: [] };
+export function makeExtension(
+	sessionManager: SessionManager,
+	settingsManager?: SettingsManager,
+	options: { flags?: Record<string, boolean | string> } = {},
+): Captured {
+	const listeners = new Map<string, Set<(data: unknown) => void>>();
+	const events: CapturedEvents = {
+		on(channel, handler) {
+			const handlers = listeners.get(channel) ?? new Set();
+			handlers.add(handler);
+			listeners.set(channel, handlers);
+			return () => { handlers.delete(handler); };
+		},
+		emit(channel, data) {
+			for (const handler of listeners.get(channel) ?? []) handler(data);
+		},
+	};
+	const captured: Captured = {
+		tools: new Map(), handlers: new Map(), commands: new Map(), sent: [],
+		contextMessages: [], flags: [], flagValues: new Map(Object.entries(options.flags ?? {})), events,
+	};
 	const api = {
 		registerFlag(name: string) {
 			captured.flags.push(name);
+		},
+		getFlag(name: string) {
+			return captured.flagValues.get(name);
 		},
 		registerTool(tool: ToolDefinition) {
 			captured.tools.set(tool.name, tool);
@@ -183,6 +212,7 @@ export function makeExtension(sessionManager: SessionManager, settingsManager?: 
 		appendEntry(customType: string, data?: unknown) {
 			sessionManager.appendCustomEntry(customType, data);
 		},
+		events,
 		sendMessage(message: SendMessageArg, options?: { triggerTurn?: boolean }) {
 			captured.sent.push({ message, options });
 			sessionManager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
@@ -441,6 +471,59 @@ export async function runHandlers(captured: Captured, name: string, event: unkno
 	try {
 		for (const handler of captured.handlers.get(name) ?? []) await handler(event as never, ctx);
 	} finally { ctx.isIdle = isIdle; }
+}
+
+export type InputFixture = { type: "input"; text: string; source: string; streamingBehavior?: "steer" | "followUp"; images?: unknown[] };
+
+/** Run every registered input handler in order, as Pi does before appending the prompt. */
+export async function runInput(captured: Captured, ctx: ExtensionContext, event: InputFixture = { type: "input", text: "hello", source: "interactive" }): Promise<void> {
+	for (const handler of captured.handlers.get("input") ?? []) await handler(event as never, ctx);
+}
+
+export type BeforeAgentStartFixture = {
+	type: "before_agent_start";
+	messageType: "user" | "custom";
+	prompt?: string;
+	message?: { role: "custom"; customType: string; content: string; display: boolean; timestamp: number };
+	systemPrompt: string;
+	systemPromptOptions: {
+		sections: Record<string, string>;
+		skills: Array<{ name: string; description: string; filePath: string; baseDir: string; sourceInfo: Record<string, unknown>; disableModelInvocation: boolean }>;
+	};
+};
+
+/** Run before_agent_start with an event shaped like Pi's, returning the handler's result and the mutated event. */
+export async function runBeforeAgentStart(
+	captured: Captured,
+	ctx: ExtensionContext,
+	options: {
+		messageType?: "user" | "custom";
+		message?: { customType: string };
+		skills?: Array<{ name: string; filePath: string }>;
+	} = {},
+): Promise<{ event: BeforeAgentStartFixture; result: { message?: { customType?: string } } | undefined }> {
+	const skills = (options.skills ?? []).map((skill) => ({
+		name: skill.name,
+		description: `${skill.name} skill`,
+		filePath: skill.filePath,
+		baseDir: dirname(skill.filePath),
+		sourceInfo: {},
+		disableModelInvocation: false,
+	}));
+	const event: BeforeAgentStartFixture = {
+		type: "before_agent_start",
+		messageType: options.messageType ?? "user",
+		prompt: "hello",
+		...(options.message ? { message: { role: "custom", content: "custom", display: false, timestamp: 0, ...options.message } } : {}),
+		systemPrompt: "",
+		systemPromptOptions: { sections: {}, skills },
+	};
+	let result: { message?: { customType?: string } } | undefined;
+	for (const handler of captured.handlers.get("before_agent_start") ?? []) {
+		const returned = (await handler(event as never, ctx)) as { message?: { customType?: string } } | undefined;
+		if (returned) result = returned;
+	}
+	return { event, result };
 }
 
 export async function runCommand(captured: Captured, name: string, args: string, ctx: ExtensionContext): Promise<Notice[]> {

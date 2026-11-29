@@ -1,8 +1,11 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { SystemMessage, Tool, ToolReference } from "@earendil-works/pi-ai";
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
+import { realpathSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import { estimateContextTokens } from "./estimate.js";
 import { convertToLlm, type CustomEntry, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { BOOT_TYPE, RESET_MARKER_TYPE } from "./entries.js";
+import { BOOT_TYPE, CONTINUATION_TYPE, ENABLED_TYPE, GUIDANCE_TYPE, MANUAL_WIPE_TYPE, MARKER_TYPE, RESET_LAST_WORD_TYPE, RESET_MARKER_TYPE, WARNING_TYPE } from "./entries.js";
 import type { ResetOrigin } from "../../src/budget/text.js";
 import { NOTES_PROTOCOL_OPEN_TAG, NOTES_PROTOCOL_CLOSE_TAG, WINDOW_IDENTITY_OPEN_TAG, WINDOW_IDENTITY_CLOSE_TAG } from "../../src/boot/text.js";
 import type { SessionReader } from "./session-reader.js";
@@ -33,6 +36,56 @@ export function currentReset(ctx: SessionReader): WindowMarker | undefined {
 		if (entry && isWindowMarker(entry)) return entry;
 	}
 	return undefined;
+}
+
+/** The explicit `/notesoup on|off|reset` choice for this branch, or undefined when never chosen. */
+export function sessionEnabled(branch: readonly SessionEntry[]): boolean | undefined {
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i]!;
+		if (entry.type !== "custom" || entry.customType !== ENABLED_TYPE) continue;
+		const data = entry.data;
+		if (typeof data !== "object" || data === null) continue;
+		const enabled = (data as { enabled?: unknown }).enabled;
+		if (enabled === true) return true;
+		if (enabled === false) return false;
+		if (enabled === null) return undefined;
+		// Malformed data: keep scanning for an older readable choice.
+	}
+	return undefined;
+}
+
+/**
+ * Whether pi-souls reports a naked run. Ask the loaded pi-souls extension synchronously first;
+ * when it is absent, read the same durable entry it would have consulted.
+ */
+export function isNakedSession(
+	pi: { events?: { emit(channel: string, data: unknown): void } },
+	branch: readonly SessionEntry[],
+): boolean {
+	const query: { branch: readonly SessionEntry[]; naked?: boolean } = { branch };
+	pi.events?.emit("pi-souls:state", query);
+	if (typeof query.naked === "boolean") return query.naked;
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i]!;
+		if (entry.type !== "custom" || entry.customType !== "pi-souls:naked") continue;
+		const data = entry.data;
+		if (typeof data !== "object" || data === null) continue;
+		const naked = (data as { naked?: unknown }).naked;
+		if (naked === true) return true;
+		if (naked === false || naked === null) return false;
+	}
+	return false;
+}
+
+/** Explicit branch choice wins; otherwise the CLI flag and a naked pi-souls run both disable. */
+export function isNotesoupEnabled(
+	pi: { getFlag?(name: string): unknown; events?: { emit(channel: string, data: unknown): void } },
+	ctx: SessionReader,
+): boolean {
+	const branch = ctx.sessionManager.getBranch();
+	const explicit = sessionEnabled(branch);
+	if (explicit !== undefined) return explicit;
+	return pi.getFlag?.("no-notesoup") !== true && !isNakedSession(pi, branch);
 }
 
 /** A reset is checkpoint-backed only when its marker directly follows a native compaction. */
@@ -143,6 +196,130 @@ export function projectRootWindow(messages: AgentMessage[], windowId: string): A
 	const firstBoot = messages.findIndex((message) => isWindowBoot(message));
 	const withoutBoots = messages.filter((message) => !isWindowBoot(message));
 	return [...withoutBoots.slice(0, firstBoot), activeBoot, ...withoutBoots.slice(firstBoot)];
+}
+
+/** Every tool the notesoup extension registers. */
+export const NOTESOUP_TOOL_NAMES: ReadonlySet<string> = new Set([
+	"empty_brain",
+	"get_context_remaining",
+	"notes_write",
+	"notes_update",
+	"notes_read",
+	"notes_list",
+	"dream_begin",
+	"dream_forget",
+	"dream_end",
+	"history_list",
+	"history_search",
+	"history_read",
+]);
+
+const NOTESOUP_MESSAGE_TYPES: ReadonlySet<string> = new Set([
+	BOOT_TYPE,
+	GUIDANCE_TYPE,
+	WARNING_TYPE,
+	MANUAL_WIPE_TYPE,
+	CONTINUATION_TYPE,
+	RESET_LAST_WORD_TYPE,
+	MARKER_TYPE,
+]);
+
+function normalizedPath(path: string): string {
+	try { return realpathSync(path); }
+	catch { return resolve(path); }
+}
+
+/** Whether a skill file lives under notesoup's own `skills/` roots (symlink-resolved). */
+export function isNotesoupSkillPath(filePath: string, skillRoots: readonly string[] = []): boolean {
+	if (!filePath || skillRoots.length === 0) return false;
+	const candidate = normalizedPath(filePath);
+	return skillRoots.some((root) => {
+		const base = normalizedPath(root);
+		return candidate === base || candidate.startsWith(base.endsWith(sep) ? base : `${base}${sep}`);
+	});
+}
+
+/** Drop notesoup's own `<skill>` blocks; undefined when no skill block survives. */
+function stripNotesoupSkillBlocks(text: string, skillRoots: readonly string[]): string | undefined {
+	const stripped = text.replace(/^[ \t]*<skill>[\s\S]*?<\/skill>[ \t]*$\n?/gm, (block) => {
+		const location = /<location>([\s\S]*?)<\/location>/.exec(block)?.[1]?.trim();
+		return location !== undefined && isNotesoupSkillPath(location, skillRoots) ? "" : block;
+	});
+	if (!/<skill>/.test(stripped)) return undefined;
+	return stripped.replace(/\n{3,}/g, "\n\n");
+}
+
+function isEmptyContent(content: string | readonly unknown[]): boolean {
+	return content === "" || (Array.isArray(content) && content.length === 0);
+}
+
+/**
+ * Provider projection for `/notesoup off`: erase this extension's custom messages, teaching
+ * sections, skills and tool declarations so a disabled session looks like a plain Pi session.
+ * `CARRIED_INPUT_TYPE` survives because it is the human's withheld input, not notesoup state.
+ */
+export function stripNotesoupProjection(messages: AgentMessage[], skillRoots: readonly string[] = []): AgentMessage[] {
+	const result: AgentMessage[] = [];
+	let seenSystem = false;
+	let previousSkills: string | undefined;
+	for (const message of messages) {
+		if (message.role === "custom") {
+			if (NOTESOUP_MESSAGE_TYPES.has(message.customType)) continue;
+			result.push(message);
+			continue;
+		}
+		if (message.role !== "system") {
+			result.push(message);
+			continue;
+		}
+
+		const cloned: SystemMessage = { ...message };
+		if (message.toolsAdded) {
+			const kept: Tool[] = message.toolsAdded.filter((tool) => !NOTESOUP_TOOL_NAMES.has(tool.name));
+			if (kept.length === 0) delete cloned.toolsAdded;
+			else cloned.toolsAdded = kept;
+		}
+		if (message.toolsRemoved) {
+			const kept: ToolReference[] = message.toolsRemoved.filter((tool) => !NOTESOUP_TOOL_NAMES.has(tool.name));
+			if (kept.length === 0) delete cloned.toolsRemoved;
+			else cloned.toolsRemoved = kept;
+		}
+
+		let sections: Record<string, string | null> | undefined;
+		if (message.sections) {
+			sections = { ...message.sections };
+			delete sections.notesoup_tools;
+			delete sections.notesoup_protocol;
+			const skills = sections.skills;
+			if (typeof skills === "string") {
+				const cleaned = stripNotesoupSkillBlocks(skills, skillRoots);
+				if (cleaned === undefined) {
+					if (previousSkills !== undefined) {
+						sections.skills = null;
+						previousSkills = undefined;
+					} else {
+						delete sections.skills;
+					}
+				} else if (cleaned === previousSkills) {
+					delete sections.skills;
+				} else {
+					sections.skills = cleaned;
+					previousSkills = cleaned;
+				}
+			} else if (skills === null) {
+				if (previousSkills === undefined) delete sections.skills;
+				else previousSkills = undefined;
+			}
+			if (Object.keys(sections).length === 0) delete cloned.sections;
+			else cloned.sections = sections;
+		}
+
+		const hasTools = Boolean(cloned.toolsAdded?.length || cloned.toolsRemoved?.length);
+		if (seenSystem && isEmptyContent(cloned.content) && !hasTools && cloned.sections === undefined) continue;
+		result.push(cloned);
+		seenSystem = true;
+	}
+	return result;
 }
 
 /** Usage for the selected window, excluding provider usage recorded before its marker. */

@@ -281,6 +281,7 @@ test("the configured extension source is the executable current entry", async ()
 	const commands: string[] = [];
 	built.default({
 		on() {},
+		registerFlag() {},
 		registerTool(tool: ToolDefinition) { tools.push(tool); },
 		registerCommand(name: string) { commands.push(name); },
 	} as unknown as ExtensionAPI);
@@ -297,6 +298,7 @@ test("NOTESOUP_DISABLED turns the Pi extension fully off", async () => {
 		const events: string[] = [];
 		built.default({
 			on(event: string) { events.push(event); },
+			registerFlag() {},
 			registerTool(tool: ToolDefinition) { tools.push(tool); },
 			registerCommand(name: string) { commands.push(name); },
 		} as unknown as ExtensionAPI);

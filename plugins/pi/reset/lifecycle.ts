@@ -17,7 +17,7 @@ type BudgetOwner = {
 };
 
 type ResetOptions = {
-	isEnabled: () => boolean;
+	isEnabled: (ctx: ExtensionContext) => boolean;
 	budget: BudgetOwner;
 	buildReset: (ctx: ExtensionContext, isCurrent: () => boolean, lastWord: string | undefined, firstSeq: number, origin: ResetOrigin) => SessionBoundaryDraft[] | Promise<SessionBoundaryDraft[]>;
 	getLifecycleGeneration?: () => number;
@@ -247,7 +247,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 		const sessionId = ctx.sessionManager.getSessionId();
 		const windowId = currentWindowId(ctx);
 		const isCurrent = () => sessionActive && lifecycleGeneration === generation &&
-			(outerGeneration === undefined || options.getLifecycleGeneration?.() === outerGeneration) && options.isEnabled() &&
+			(outerGeneration === undefined || options.getLifecycleGeneration?.() === outerGeneration) && options.isEnabled(ctx) &&
 			(preSendHardReserve || ctx.signal?.aborted !== true) && ctx.sessionManager.getSessionId() === sessionId && currentWindowId(ctx) === windowId;
 		// The retain-none checkpoint belongs to the old window; capture its successor before notes await.
 		const firstSeq = nextHistorySeq(ctx, entries) + 1;
@@ -274,7 +274,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 	};
 
 	pi.on("input", (event, ctx) => {
-		if (event.source === "extension" || !sessionActive || !options.isEnabled()) return undefined;
+		if (event.source === "extension" || !sessionActive || !options.isEnabled(ctx)) return undefined;
 		const request = control.request;
 		if (request.phase !== "pending" || !request.command || request.windowId !== currentWindowId(ctx)) return undefined;
 		const content: CarriedInput = event.images?.length
@@ -301,7 +301,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 			const system = getCurrentSystemMessage(event.messages);
 			return { messages: system ? [system] : [] };
 		}
-		if (!options.isEnabled() || ctx.signal?.aborted) return undefined;
+		if (!options.isEnabled(ctx) || ctx.signal?.aborted) return undefined;
 		if (control.request.phase === "pending" && control.request.command !== undefined) return undefined;
 		if (!options.budget.hardReserveDue(ctx, event.messages)) return undefined;
 		preSendHardReserveWindowId = currentWindowId(ctx);
@@ -317,7 +317,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 		preSendHardReserveWindowId = undefined;
 		const aborted = preSendHardReserve ? false : isAbort(event.message, event.outcome, ctx);
 		const stagedBudgetEntries = options.budget.consumeTurnEnd(ctx, event.messageEntryId);
-		const budgetEntries = options.isEnabled() && !aborted && event.outcome !== "error" ? stagedBudgetEntries : [];
+		const budgetEntries = options.isEnabled(ctx) && !aborted && event.outcome !== "error" ? stagedBudgetEntries : [];
 		const entries = [...(event.entries ?? []), ...budgetEntries];
 		const decision = reduceResetControl(control, {
 			type: "turn_end",
@@ -326,7 +326,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 				aborted,
 				overflow: aborted ? false : isOverflowLike(event.message, ctx),
 				failed: event.outcome === "error",
-				enabled: options.isEnabled(),
+				enabled: options.isEnabled(ctx),
 				get queued() { return event.context.pendingMessages.length > 0 || ctx.hasPendingMessages(); },
 				get automaticResetEnabled() { return options.budget.automaticResetEnabled(ctx); },
 				get hardReserveDue() { return preSendHardReserve || options.budget.hardReserveDue(ctx); },
@@ -336,7 +336,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 		if (aborted) restoreCommandInputs();
 		else if (event.outcome === "error" && decision.state.request.phase === "none") restoreCommandInputs(true);
 		control = decision.state;
-		if (!aborted && event.outcome !== "error" && options.isEnabled()) {
+		if (!aborted && event.outcome !== "error" && options.isEnabled(ctx)) {
 			const marker = buildMarkerDraft(ctx, entries);
 			if (marker) entries.push(marker);
 		}
@@ -350,7 +350,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 			facts: {
 				windowId: currentWindowId(ctx),
 				get queued() { return event.context.pendingMessages.length > 0 || ctx.hasPendingMessages(); },
-				get enabled() { return options.isEnabled(); },
+				get enabled() { return options.isEnabled(ctx); },
 				get automaticResetEnabled() { return options.budget.automaticResetEnabled(ctx); },
 				aborted: event.outcome === "aborted" || ctx.signal?.aborted === true,
 				failed: event.outcome === "error",
@@ -367,7 +367,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 		if (!sessionActive) return undefined;
 		if (event.signal.aborted) return { cancel: true };
 		const markerExists = currentReset(ctx) !== undefined;
-		if (options.isEnabled() || markerExists) {
+		if (options.isEnabled(ctx) || markerExists) {
 			if (event.reason === "manual") {
 				ctx.ui.notify("🥣 No compacting brains here · use /fresh-window", "warning");
 			}

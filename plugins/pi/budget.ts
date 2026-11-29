@@ -24,7 +24,7 @@ function remainingTokens(ctx: Pick<ExtensionContext, "sessionManager" | "getCont
 
 export function registerBudget(
 	pi: ExtensionAPI,
-	isEnabled: () => boolean,
+	isEnabled: (ctx: ExtensionContext) => boolean,
 	settingsManager?: SettingsManager,
 ) {
 	let cap: number | undefined;
@@ -89,13 +89,13 @@ export function registerBudget(
 		}));
 	};
 
-	pi.on("session_start", (_event, ctx) => { cap = undefined; resetForTransition(); thresholdsFor(ctx); });
+	pi.on("session_start", (_event, ctx) => { cap = undefined; resetForTransition(); if (isEnabled(ctx)) thresholdsFor(ctx); });
 	pi.on("session_tree", resetForTransition);
 	pi.on("model_select", resetForTransition);
 	pi.on("session_shutdown", () => { cap = undefined; resetForTransition(); });
 	pi.on("agent_settled", clearStaged);
 	pi.on("context", (event, ctx) => {
-		if (!isEnabled()) return undefined;
+		if (!isEnabled(ctx)) return undefined;
 		// Durable reminders return to the slot where the model first read them.
 		const messages = arrangeAnchoredReminders(event.messages, ctx);
 		const result = (extra?: { customType: string; content: string }) => {

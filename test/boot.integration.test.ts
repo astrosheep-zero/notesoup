@@ -8,9 +8,9 @@ import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { historyFromSession } from "../plugins/pi/history.js";
-import { BOOT_TYPE, GUIDANCE_TYPE, RESET_MARKER_TYPE } from "../plugins/pi/entries.js";
+import { BOOT_TYPE, GUIDANCE_TYPE, MARKER_TYPE, RESET_MARKER_TYPE } from "../plugins/pi/entries.js";
 import { MAPS_BLOCK, NOTES_PROTOCOL_OPEN_TAG, WINDOW_IDENTITY_CLOSE_TAG, WINDOW_IDENTITY_OPEN_TAG } from "../src/boot/text.js";
-import { rootWindowId } from "../plugins/pi/window.js";
+import { NOTESOUP_TOOL_NAMES, rootWindowId } from "../plugins/pi/window.js";
 import { FORCED_CONTINUATIONS, NORMAL_CONTINUATIONS } from "../src/budget/text.js";
 import { listNotes, physicalPath } from "./helpers/notes.js";
 import { CONTINUATION_TYPE, MANUAL_WIPE_TYPE } from "../plugins/pi/entries.js";
@@ -30,7 +30,9 @@ import {
 	runContextWithSystemHook,
 	runHandlers,
 	runManualCompact,
+	runBeforeAgentStart,
 	runCommand,
+	runInput,
 	sentOf,
 } from "./helpers/extension.js";
 import { installExtensionTestHooks } from "./helpers/extension-test-environment.js";
@@ -113,8 +115,10 @@ test("the root boot and reset boot carry durable window identity", async () => {
 	appendText(sessionManager, "assistant", "working");
 	await call(captured, "notes_write", { address: "decisions.md", content: "use terra" }, ctx);
 
-	// Root window: session_start persists the boot block without triggering a turn.
+	// Root windows boot lazily: startup alone writes nothing, the first input does.
 	await runHandlers(captured, "session_start", { reason: "startup" }, ctx);
+	assert.equal(captured.sent.length, 0, "session_start never builds a root boot");
+	await runInput(captured, ctx);
 	assert.equal(captured.sent.length, 1);
 	const rootBoot = captured.sent[0];
 	assert.equal(rootBoot?.message.customType, BOOT_TYPE);
@@ -122,6 +126,8 @@ test("the root boot and reset boot carry durable window identity", async () => {
 	assert.equal(rootBoot?.options?.triggerTurn, false);
 	assert.equal(noticesOf(ctx).length, 0, "initial boot is silent");
 	await runHandlers(captured, "session_start", { reason: "reload" }, ctx);
+	await runInput(captured, ctx);
+	assert.equal(captured.sent.length, 1, "reload never duplicates the existing root boot");
 	assert.equal(noticesOf(ctx).length, 0, "reload is silent");
 	assert.deepEqual(rootBoot?.message.details, { windowId: `pcw:${sessionManager.getSessionId().slice(0, 8)}:root` });
 	const rootText = typeof rootBoot?.message.content === "string" ? rootBoot.message.content : "";
@@ -185,6 +191,7 @@ test("an empty root boot starts at the first projected seq", async () => {
 	const captured = makeExtension(sessionManager);
 	const ctx = context(sessionManager);
 	await runHandlers(captured, "session_start", { reason: "startup" }, ctx);
+	await runInput(captured, ctx);
 	const body = String(captured.sent[0]?.message.content);
 	const projection = historyFromSession(ctx);
 	assert.equal(projection.windows.length, 1);
@@ -197,6 +204,7 @@ test("boot ranges include tool-call slots and both completed reset checkpoints",
 	const captured = makeExtension(sessionManager);
 	const ctx = context(sessionManager);
 	await runHandlers(captured, "session_start", { reason: "startup" }, ctx);
+	await runInput(captured, ctx);
 	appendText(sessionManager, "user", "before tools");
 	sessionManager.appendMessage({
 		role: "assistant",
@@ -230,6 +238,7 @@ test("a boot beyond three windows shows only root, the previous window, and the 
 	const captured = makeExtension(sessionManager);
 	const ctx = context(sessionManager);
 	await runHandlers(captured, "session_start", { reason: "startup" }, ctx);
+	await runInput(captured, ctx);
 	for (let round = 0; round < 4; round++) {
 		appendText(sessionManager, "user", `work before reset ${round}`);
 		await call(captured, "empty_brain", {}, ctx);
@@ -437,8 +446,10 @@ test("notesoup command toggles future work, /empty schedules a turn-end reset, a
 	const captured = makeExtension(sessionManager);
 	const low = context(sessionManager, undefined, { tokens: 170_000, contextWindow: 200_000, percent: 85 });
 
-	// On by default: session_start persists the root boot block.
+	// On by default: the first input persists the root boot block.
 	await runHandlers(captured, "session_start", { reason: "startup" }, low);
+	assert.equal(captured.sent.length, 0, "startup alone is lazy");
+	await runInput(captured, low);
 	assert.equal(captured.sent.length, 1);
 	assert.equal(captured.sent[0]?.message.customType, BOOT_TYPE);
 
@@ -446,6 +457,7 @@ test("notesoup command toggles future work, /empty schedules a turn-end reset, a
 	assert.equal(await runContextHook(captured, low), undefined, "no guidance while off");
 	assert.equal(sentOf(captured, GUIDANCE_TYPE).length, 0, "no guidance persisted while off");
 	await runHandlers(captured, "session_start", { reason: "startup" }, low);
+	await runInput(captured, low);
 	assert.equal(captured.sent.length, 1, "no new boot block is persisted while off");
 	const offResultRaw = await call(captured, "empty_brain", {}, low);
 	assert.equal(offResultRaw.isError, true, "a refusal is a failed tool call, not a successful answer");
@@ -515,4 +527,67 @@ test("committed reset confirmation survives later work while repair refuses that
 	partial.appendCustomMessageEntry(BOOT_TYPE, "boot", false, { windowId });
 	partial.appendCustomMessageEntry(CONTINUATION_TYPE, "continuation", false);
 	assert.equal(resetBoundaryCommitted(partialCtx, partialMarker, windowId), false, "a bare legacy marker is not evidence of a new checkpoint commit");
+});
+
+
+test("--no-notesoup starts disabled; /notesoup on overrides it and /notesoup reset returns to the flag default", async () => {
+	const sessionManager = manager();
+	const captured = makeExtension(sessionManager, undefined, { flags: { "no-notesoup": true } });
+	const ctx = context(sessionManager);
+	assert.deepEqual(captured.flags, ["no-notesoup"]);
+	const notesoupSkills = join(process.cwd(), "skills");
+	const skillPath = join(notesoupSkills, "notesoup", "SKILL.md");
+
+	await runHandlers(captured, "session_start", { reason: "startup" }, ctx);
+	await runInput(captured, ctx);
+	const disabled = await runBeforeAgentStart(captured, ctx, { skills: [{ name: "notesoup", filePath: skillPath }] });
+	assert.equal(captured.sent.length, 0, "the flag suppresses the root boot");
+	assert.equal(disabled.result, undefined, "no lazy boot sneaks in from before_agent_start");
+	assert.equal(disabled.event.systemPromptOptions.sections.notesoup_tools, undefined, "no tool directory");
+	assert.equal(disabled.event.systemPromptOptions.sections.notesoup_protocol, undefined, "no protocol teaching");
+	assert.deepEqual(disabled.event.systemPromptOptions.skills, [], "notesoup skills are filtered out");
+	assert.match((await runCommand(captured, "notesoup", "", ctx))[0]?.message ?? "", /notesoup off/);
+
+	const disabledMessages = [
+		{ role: "system", content: "", timestamp: 0, sections: { preamble: "p", notesoup_tools: "tools", notesoup_protocol: "protocol" },
+			toolsAdded: [...NOTESOUP_TOOL_NAMES].map((name) => ({ name, description: name, parameters: {} })) },
+		{ role: "custom", customType: MARKER_TYPE, content: "hidden marker", display: false, timestamp: 0 },
+		{ role: "user", content: "hello", timestamp: 0 },
+	];
+	const projected = await runContextWithSystemHook(captured, ctx, disabledMessages);
+	const providerMessages = projected?.messages as Array<{ role?: string; customType?: string; sections?: Record<string, string | null>; toolsAdded?: unknown[] }>;
+	assert.deepEqual(providerMessages[0]?.sections, { preamble: "p" }, "notesoup sections never reach the provider");
+	assert.equal(providerMessages[0]?.toolsAdded, undefined, "notesoup tools never reach the provider");
+	assert.equal(providerMessages.some((message) => message.role === "custom" && message.customType === MARKER_TYPE), false);
+
+	const on = await runCommand(captured, "notesoup", "on", ctx);
+	assert.match(on[0]?.message ?? "", /notesoup on/, "the branch override wins over the flag");
+	await runInput(captured, ctx);
+	assert.equal(sentOf(captured, BOOT_TYPE).length, 1, "an explicit on boots the root window");
+
+	const reset = await runCommand(captured, "notesoup", "reset", ctx);
+	assert.match(reset[0]?.message ?? "", /notesoup off/, "reset clears the branch override back to the flag");
+	const stillOff = await runBeforeAgentStart(captured, ctx, { skills: [{ name: "notesoup", filePath: skillPath }] });
+	assert.equal(stillOff.event.systemPromptOptions.sections.notesoup_tools, undefined);
+	assert.equal(stillOff.event.systemPromptOptions.skills.length, 0);
+});
+
+test("pi-souls naked state disables notesoup, /notesoup on overrides it, and /soul naked off restores the default", async () => {
+	const sessionManager = manager();
+	const captured = makeExtension(sessionManager);
+	const ctx = context(sessionManager);
+	captured.events.on("pi-souls:state", (data) => { (data as { naked?: boolean }).naked = true; });
+
+	assert.match((await runCommand(captured, "notesoup", "", ctx))[0]?.message ?? "", /notesoup off/, "a naked run starts disabled");
+	assert.match((await runCommand(captured, "notesoup", "on", ctx))[0]?.message ?? "", /notesoup on/, "/notesoup on overrides pi-souls");
+	assert.match((await runCommand(captured, "notesoup", "", ctx))[0]?.message ?? "", /notesoup on/, "the explicit choice outranks the naked signal");
+
+	// The durable fallback entry, as written by pi-souls when its extension is not loaded.
+	const fallback = manager();
+	const fallbackCaptured = makeExtension(fallback);
+	const fallbackCtx = context(fallback);
+	fallback.appendCustomEntry("pi-souls:naked", { naked: true });
+	assert.match((await runCommand(fallbackCaptured, "notesoup", "", fallbackCtx))[0]?.message ?? "", /notesoup off/, "the naked entry disables on its own");
+	fallback.appendCustomEntry("pi-souls:naked", { naked: false });
+	assert.match((await runCommand(fallbackCaptured, "notesoup", "", fallbackCtx))[0]?.message ?? "", /notesoup on/, "/soul naked off re-enables notesoup when no explicit choice exists");
 });

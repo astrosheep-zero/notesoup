@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createAssistantMessageEventStream, getCurrentSystemMessage, getSystemMessageText, type AssistantMessage } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentSystemMessage, getCurrentTools, getSystemMessageText, type AssistantMessage } from "@earendil-works/pi-ai";
 import type { AgentContext } from "@earendil-works/pi-agent-core";
 import {
 	createAgentSession,
@@ -18,11 +18,13 @@ import {
 	type ExtensionFactory,
 	type ExtensionUIContext,
 	type SessionBoundaryDraft,
+	type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import notesoup, { createNotesoup } from "../plugins/pi/extension.js";
-import { BOOT_TYPE, CARRIED_INPUT_TYPE, CONTINUATION_TYPE, GUIDANCE_TYPE, MANUAL_WIPE_TYPE, MARKER_TYPE, RESET_LAST_WORD_TYPE, RESET_MARKER_TYPE, WARNING_TYPE } from "../plugins/pi/entries.js";
+import { BOOT_TYPE, CARRIED_INPUT_TYPE, CONTINUATION_TYPE, ENABLED_TYPE, GUIDANCE_TYPE, MANUAL_WIPE_TYPE, MARKER_TYPE, RESET_LAST_WORD_TYPE, RESET_MARKER_TYPE, WARNING_TYPE } from "../plugins/pi/entries.js";
 import { historyFromSession } from "../plugins/pi/history.js";
 import { MARKER_INTERVAL } from "../plugins/pi/marker.js";
+import { NOTESOUP_TOOL_NAMES, rootWindowId } from "../plugins/pi/window.js";
 import { assertBootHistory } from "./helpers/extension.js";
 import { DEFAULT_BOOT_TOOL_NAMES, MAPS_BLOCK, NAMELESS_AGENT, NOTES_PROTOCOL_OPEN_TAG, WINDOW_IDENTITY_OPEN_TAG, renderProtocolBlock } from "../src/boot/text.js";
 import { createNotesStore } from "../src/notes/index.js";
@@ -70,6 +72,7 @@ async function openFixture(options: {
 	projectTrusted?: boolean;
 	sessionDir?: string;
 	sessionManager?: SessionManager;
+	skillPaths?: string[];
 	seed?: (sessionManager: SessionManager) => void;
 	script: StreamScript;
 	extensionFactory?: ExtensionFactory;
@@ -131,7 +134,8 @@ async function openFixture(options: {
 		agentDir,
 		settingsManager,
 		noExtensions: true,
-		noSkills: true,
+		noSkills: options.skillPaths === undefined,
+		additionalSkillPaths: options.skillPaths,
 		noThemes: true,
 		noPromptTemplates: true,
 		systemPromptOverride: () => options.systemPrompt ?? "Use the tools as requested.",
@@ -297,6 +301,9 @@ test("real AgentSession: turn-end markers reach tool continuations and allow one
 				: assistant(fixture, [{ type: "text", text: "steered input handled" }]),
 		});
 		try {
+			// Seed the root boot explicitly so the marker interval starts at a stable anchor;
+			// lazy boot placement is covered by its own tests below.
+			fixture.sessionManager.appendCustomMessageEntry(BOOT_TYPE, "seed boot", false, { windowId: rootWindowId(fixture.sessionManager.getSessionId()) });
 			for (let i = 0; i < seedCount; i++) fixture.sessionManager.appendMessage(assistant(fixture, [{ type: "text", text: "seed" }]));
 			await fixture.session.prompt("MARKER_INITIAL_USER");
 			await fixture.session.waitForIdle();
@@ -1921,5 +1928,126 @@ test("real AgentSession: warning precedes a durable checkpoint, including failed
 		} finally {
 			fixture.close();
 		}
+	}
+});
+
+
+function bootEntries(fixture: Fixture) {
+	return fixture.sessionManager.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === BOOT_TYPE);
+}
+
+function branchIndex(fixture: Fixture, predicate: (entry: SessionEntry) => boolean): number {
+	return fixture.sessionManager.getBranch().findIndex(predicate);
+}
+
+test("real AgentSession: the root boot is lazy, beats the first user message, and also serves an idle custom turn", async () => {
+	let fixture!: Fixture;
+	fixture = await openFixture({
+		compactionEnabled: false,
+		script: () => assistant(fixture, [{ type: "text", text: "ok" }]),
+	});
+	try {
+		await fixture.session.prompt("/notesoup off");
+		await fixture.session.prompt("OFF_BEFORE_FIRST_TURN");
+		await fixture.session.waitForIdle();
+		assert.equal(bootEntries(fixture).length, 0, "a disabled session writes no root boot");
+		assert.equal(fixture.requests.length, 1);
+
+		await fixture.session.prompt("/notesoup on");
+		await fixture.session.prompt("FIRST_ON_TURN");
+		await fixture.session.waitForIdle();
+		const boots = bootEntries(fixture);
+		assert.equal(boots.length, 1, "the first enabled turn writes exactly one root boot");
+		const bootIndex = fixture.sessionManager.getBranch().indexOf(boots[0]!);
+		const userIndex = branchIndex(fixture, (entry) => entry.type === "message" && entry.message.role === "user" && JSON.stringify(entry.message.content).includes("FIRST_ON_TURN"));
+		assert.ok(bootIndex >= 0 && bootIndex < userIndex, "the boot is persisted before the user message it introduces");
+	} finally {
+		fixture.close();
+	}
+
+	let custom!: Fixture;
+	custom = await openFixture({
+		compactionEnabled: false,
+		script: () => assistant(custom, [{ type: "text", text: "custom ok" }]),
+	});
+	try {
+		custom.session.sendCustomMessage({ customType: "test/custom-turn", content: "CUSTOM_TRIGGER", display: false }, { triggerTurn: true });
+		await custom.session.waitForIdle();
+		const boots = bootEntries(custom);
+		assert.equal(boots.length, 1, "before_agent_start boots a custom-triggered idle turn");
+		const bootIndex = custom.sessionManager.getBranch().indexOf(boots[0]!);
+		const assistantIndex = branchIndex(custom, (entry) => entry.type === "message" && entry.message.role === "assistant");
+		assert.ok(assistantIndex >= 0, "the custom turn produced a response");
+		assert.ok(bootIndex >= 0 && bootIndex < assistantIndex, "the boot is persisted before the response it introduces");
+	} finally {
+		custom.close();
+	}
+});
+
+test("real AgentSession: /notesoup off strips teaching, skills and tools, survives reload, and /notesoup on restores them", async (t) => {
+	const customSkillDir = mkdtempSync(join(tmpdir(), "notesoup-keep-skill-"));
+	t.after(() => rmSync(customSkillDir, { recursive: true, force: true }));
+	writeFileSync(join(customSkillDir, "SKILL.md"), "---\nname: keep-skill\ndescription: a non-notesoup skill\n---\n");
+	const allTools = [...NOTESOUP_TOOL_NAMES].sort();
+	let fixture!: Fixture;
+	fixture = await openFixture({
+		compactionEnabled: false,
+		skillPaths: [join(process.cwd(), "skills"), customSkillDir],
+		tools: [...NOTESOUP_TOOL_NAMES],
+		script: (request, context) => {
+			const system = getCurrentSystemMessage(context.messages);
+			const customTypes = context.messages.filter((message) => message.role === "custom").map((message) => message.customType);
+			if (request === 2 || request === 3) {
+				assert.equal(system?.sections?.notesoup_protocol, undefined, "the protocol section is stripped while off");
+				assert.equal(system?.sections?.notesoup_tools, undefined, "the tool directory section is stripped while off");
+				const skills = system?.sections?.skills ?? "";
+				assert.ok(skills.includes("<name>keep-skill</name>"), "a non-notesoup skill survives");
+				assert.equal(skills.includes("<name>notesoup</name>"), false, "notesoup skill is stripped");
+				assert.equal(skills.includes("<name>dream</name>"), false, "notesoup dream skill is stripped");
+				assert.deepEqual(getCurrentTools(context.messages), [], "all 12 notesoup tools leave the projection");
+				for (const type of [BOOT_TYPE, MARKER_TYPE, GUIDANCE_TYPE, WARNING_TYPE, CONTINUATION_TYPE, RESET_LAST_WORD_TYPE, MANUAL_WIPE_TYPE]) {
+					assert.equal(customTypes.includes(type), false, `${type} is stripped while off`);
+				}
+				assert.ok(customTypes.includes(CARRIED_INPUT_TYPE), "carried human input survives");
+				const deltas = context.messages.filter((message) => message.role === "system").slice(1);
+				assert.equal(deltas.some((message) => {
+					const delta = message as { content?: string | unknown[]; sections?: Record<string, string | null>; toolsAdded?: unknown[]; toolsRemoved?: unknown[] };
+					const emptyContent = delta.content === "" || (Array.isArray(delta.content) && delta.content.length === 0);
+					return emptyContent && !delta.toolsAdded?.length && !delta.toolsRemoved?.length && !(delta.sections && Object.keys(delta.sections).length > 0);
+				}), false, "empty delta system messages are dropped while off");
+			} else if (request === 4) {
+				assert.ok(system?.sections?.notesoup_protocol?.includes(NOTES_PROTOCOL_OPEN_TAG), "the protocol returns after /notesoup on");
+				assert.equal(typeof system?.sections?.notesoup_tools, "string", "the tool directory returns");
+				const skills = system?.sections?.skills ?? "";
+				for (const name of ["notesoup", "dream", "keep-skill"]) assert.ok(skills.includes(`<name>${name}</name>`), `${name} skill is visible after on`);
+				assert.deepEqual(getCurrentTools(context.messages).map((tool) => tool.name).sort(), allTools, "all 12 notesoup tools return");
+			}
+			return assistant(fixture, [{ type: "text", text: "done" }]);
+		},
+	});
+	try {
+		await fixture.session.prompt("FIRST_TURN_SENTINEL");
+		await fixture.session.waitForIdle();
+		assert.equal(bootEntries(fixture).length, 1);
+		for (const type of [MARKER_TYPE, GUIDANCE_TYPE, WARNING_TYPE, CONTINUATION_TYPE, RESET_LAST_WORD_TYPE, MANUAL_WIPE_TYPE, CARRIED_INPUT_TYPE]) {
+			fixture.sessionManager.appendCustomMessageEntry(type, `${type}-sentinel`, false);
+		}
+		await fixture.session.prompt("/notesoup off");
+		assert.equal(resetMarkers(fixture).length, 0);
+		await fixture.session.prompt("OFF_TURN");
+		await fixture.session.waitForIdle();
+		assert.equal(fixture.sessionManager.getBranch().some((entry) => entry.type === "custom" && entry.customType === ENABLED_TYPE && (entry.data as { enabled?: unknown }).enabled === false), true, "the off choice is durable on the branch");
+
+		await fixture.session.reload();
+		await fixture.session.prompt("AFTER_RELOAD");
+		await fixture.session.waitForIdle();
+		assert.equal(fixture.requests.length, 3, "reload neither boots nor adds a request");
+
+		await fixture.session.prompt("/notesoup on");
+		await fixture.session.prompt("RESTORED_TURN");
+		await fixture.session.waitForIdle();
+		assert.equal(fixture.requests.length, 4);
+	} finally {
+		fixture.close();
 	}
 });

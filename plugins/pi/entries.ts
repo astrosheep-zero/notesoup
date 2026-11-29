@@ -7,3 +7,4 @@ export const CONTINUATION_TYPE = "notesoup/continuation";
 export const RESET_LAST_WORD_TYPE = "notesoup/reset-last-word";
 export const CARRIED_INPUT_TYPE = "notesoup/carried-input";
 export const MARKER_TYPE = "notesoup/marker";
+export const ENABLED_TYPE = "notesoup/enabled";
