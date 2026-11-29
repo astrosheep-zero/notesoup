@@ -10,11 +10,11 @@ import { TOOL_OUTPUT_LIMIT } from "./output.js";
 import { failure, success, type Outcome } from "../result.js";
 import { InvalidQueryError, prefixFit, searchQueries } from "../text-match.js";
 import { fitsResult, fitsText, resultSchema, readTextWindow, renderOutcome, renderTextWindow, structuredBytes, TextWindowRequestSchema, TextWindowSchema } from "./result.js";
-import { parseIsoTimestamp, searchQuery } from "./schema.js";
+import { parseIsoTimestamp, searchQuery, stringEnum } from "./schema.js";
 import { notesIdentityForCall, type NotesToolContext } from "./notes-context.js";
 
-const ORIGIN_VALUES = [Type.Literal("user"), Type.Literal("self"), Type.Literal("external")] as const;
-const ORIGIN = Type.Optional(Type.Union([...ORIGIN_VALUES], {
+const ORIGIN_VALUES = ["user", "self", "external"] as const;
+const ORIGIN = Type.Optional(stringEnum(ORIGIN_VALUES, {
 	description: "Author tag (`user`, `self`, or `external`). Omit to keep existing (defaults to `self` on create).",
 }));
 const DESCRIPTION_PARAMETER = Type.Optional(Type.String({ description: "One-line summary for the boot index (max 160 chars; empty string clears it)." }));
@@ -76,7 +76,7 @@ const TOO_LARGE_EXTRA_VALUE = "[omitted: too large]";
 
 export const NoteMetadataSchema = Type.Object({
 	...PolicySchema,
-	origin: Type.Union([...ORIGIN_VALUES]),
+	origin: stringEnum(ORIGIN_VALUES),
 	created_at: Type.String(),
 	updated_at: Type.String(),
 	crumpled_at: Type.Optional(Type.String()),

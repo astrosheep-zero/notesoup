@@ -3,18 +3,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { loadNotesSnapshot } from "../src/boot/snapshot.js";
 import { renderBootBlock } from "../src/boot/render.js";
 import { deriveThresholds, remainingBudget } from "../src/budget/policy.js";
-import { HistoryRoleSchema, projectHistory } from "../src/history/history.js";
+import { HistoryRoleSchema, ToolCallStatusSchema, projectHistory } from "../src/history/history.js";
 import { createNotesStore } from "../src/notes/store.js";
 import type { NotesIdentity } from "../src/notes/identity.js";
 import { notesWrite, notesUpdate, notesRead } from "../src/tools/notes.js";
 import { notesToolContext } from "../src/tools/notes-context.js";
 import { historyList, historySearch, historyRead } from "../src/tools/history.js";
-import { historyRoles, parseIsoTimestamp } from "../src/tools/schema.js";
+import { historyRoles, paramProblem, parseIsoTimestamp, stringEnum } from "../src/tools/schema.js";
 import { MAX_READ_WINDOW_CHARS, TOOL_OUTPUT_MAX_BYTES } from "../src/tools/output.js";
 import { ERROR_MESSAGE_MAX_CHARS, failure, success, type OperationError, type Outcome } from "../src/result.js";
 import {
@@ -323,6 +323,49 @@ test("ISO 8601 parameters without an offset mean host local time", () => {
 
 	for (const invalid of ["2026-02-30", "2026-13-01", "2026-11-27T25:00", "2026-11-27T13:60", "2026-11-27T13:40:60", "yesterday", "2026-11-27 13:40", "2026-11-27T13", "2026-11-27T13:40:05 Z", ""]) {
 		assert.equal(parseIsoTimestamp(invalid), undefined, `${JSON.stringify(invalid)} is refused`);
+	}
+});
+
+test("tool literal enums serialize as string enums and validate their values", () => {
+	const values = ["a", "b"] as const;
+	const example = stringEnum(values, { description: "example", type: "number" });
+	type Example = Static<typeof example>;
+	const valid: Example = "a";
+	// @ts-expect-error literal unions must not widen to arbitrary strings
+	const invalid: Example = "c";
+	assert.equal(valid, "a");
+	assert.equal(invalid, "c");
+	const serialized = (schema: unknown) => JSON.parse(JSON.stringify(schema));
+	assert.equal(serialized(example).type, "string");
+	assert.equal(serialized(example).description, "example");
+	const origins = ["user", "self", "external"];
+	const roles = ["user", "assistant", "tool", "context"];
+	const shapes = [
+		[serialized(notesWrite.parameters).properties.origin, origins],
+		[serialized(notesUpdate.parameters).properties.origin, origins],
+		[serialized(notesRead.outputSchema).anyOf[0].properties.metadata.properties.origin, origins],
+		[serialized(historyList.parameters).properties.roles.items, roles],
+		[serialized(historySearch.parameters).properties.roles.items, roles],
+		[serialized(ToolCallStatusSchema), ["ok", "error", "unfinished"]],
+	] as const;
+	for (const [schema, expected] of shapes) {
+		assert.equal(schema.type, "string");
+		assert.deepEqual(schema.enum, expected);
+		assert.equal(schema.anyOf, undefined);
+	}
+	for (const [schema, allowed] of [[notesWrite.parameters.properties.origin, origins], [HistoryRoleSchema, roles], [ToolCallStatusSchema, ["ok", "error", "unfinished"]]] as const) {
+		for (const value of allowed) assert.equal(Check(schema, value), true);
+		for (const value of ["invalid", 1, true, {}, null]) {
+			assert.equal(Check(schema, value), false, `${JSON.stringify(value)} is rejected`);
+			assert.notEqual(paramProblem(schema, value), "unrecognized shape");
+		}
+	}
+	for (const [parameters, base] of [[notesWrite.parameters, { address: "a", content: "b" }], [notesUpdate.parameters, { address: "a" }]] as const) {
+		for (const value of ["invalid", 1, true, {}, null]) {
+			const params = { ...base, origin: value };
+			assert.equal(Check(parameters.properties.origin, value), false);
+			assert.match(paramProblem(parameters, params), /origin/);
+		}
 	}
 });
 

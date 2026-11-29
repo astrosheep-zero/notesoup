@@ -2,12 +2,16 @@
 import { Type, type Static } from "typebox";
 import { sliceCodePoints } from "../text-match.js";
 
+export function stringEnum<const T extends readonly [string, ...string[]]>(values: T, options: Record<string, unknown> = {}) {
+	return Type.Unsafe<T[number]>({ ...Type.Enum([...values], options), type: "string" });
+}
+
 /** The four public roles a history event carries on the wire, in presentation order. */
-export const HistoryRoleSchema = Type.Union([Type.Literal("user"), Type.Literal("assistant"), Type.Literal("tool"), Type.Literal("context")]);
+export const HistoryRoleSchema = stringEnum(["user", "assistant", "tool", "context"]);
 export type HistoryRole = Static<typeof HistoryRoleSchema>;
 
 /** How a recorded tool run ended. A call with no recorded result has not ended. */
-export const ToolCallStatusSchema = Type.Union([Type.Literal("ok"), Type.Literal("error"), Type.Literal("unfinished")]);
+export const ToolCallStatusSchema = stringEnum(["ok", "error", "unfinished"]);
 export type ToolCallStatus = Static<typeof ToolCallStatusSchema>;
 
 /** Internal recorded facts, not a second copy in the public read schema. */
