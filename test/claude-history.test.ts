@@ -435,10 +435,10 @@ test("Claude helper history tools reuse shared schemas, outcomes and text render
 	const projection = await readClaudeHistory(history);
 	const operations = [historyList, historySearch, historyRead];
 	for (const operation of operations) {
-		const params = operation.name === "history_read" ? { seq: 3 } : operation.name === "history_search" ? { query: "" } : {};
+		const params = operation.name === "history_read" ? { seq: 3 } : operation.name === "history_search" ? { query: "remember" } : {};
 		const actual = await dispatch({ op: "tool", tool: operation.name, params, identity, history }) as ClaudeToolResult;
 		const expected = { text: operation === historyRead ? historyRead.render(await historyRead.execute({ seq: 3 }, projection))
-			: operation === historySearch ? historySearch.render(await historySearch.execute({ query: "" }, projection))
+			: operation === historySearch ? historySearch.render(await historySearch.execute({ query: "remember" }, projection))
 			: historyList.render(await historyList.execute({}, projection)), ok: true };
 		assert.deepEqual(actual, expected);
 	}

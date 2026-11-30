@@ -2,28 +2,30 @@
 
 History tools inspect local sessions without switching sessions or changing them.
 
-## Browse one timeline
+## Browse one timeline or list sessions
 
 ```js
 history_list({ before: 190, limit: 20 })
 history_list({ session: "claude:target-prefix", after: 0 })
+history_list({ session: "*" }) // Recent sessions, one representative each
+history_list({ session: "pi:*", since: "2026-10-01", limit: 20 })
 ```
 
-Omit `session` for the current session. Use exclusive integer seqs for `after` / `before`; `after: 0` starts at the beginning. Without `after`, the newest eligible events are returned, still in ascending seq order. Follow the older/newer recipes to page with the same options. Use `roles` to see specific roles, or omit it to fold tool/context runs. Follow the expand recipe to see those events.
+Omit `session` for the current session. For a single session, use exclusive integer seqs for `after` / `before` (`after: 0` starts at the beginning) and optional ISO 8601 `since` / `until`. Without `after` (or `since` alone), the newest eligible events are returned, still in ascending seq order. Follow the older/newer recipes to page with the same options. Use `roles` to see specific roles, or omit it to fold tool/context runs. Follow the expand recipe to see those events.
 
-## Find passages or sessions
+With a wildcard `session` (`*`, `pi:*`, `claude:prefix*`), `history_list` returns one representative event per session, preferring the first visible user prompt, then the latest assistant event, then the latest visible event. With `roles`, it returns the latest matching event. Role and ISO 8601 `since` / `until` filters apply before choosing representatives (`after` / `before` seq bounds are refused on wildcards). Wildcard overviews consider most recently modified sessions first (least recently modified first with `since`).
+
+## Find passages
 
 ```js
 history_search({ query: "deployment", context: 1 })
-history_search({ session: "*" }) // Recent sessions, one representative each
 history_search({ session: "*", query: ["deployment", "rollback"], limit: 20 })
 history_search({ session: "codex:*", query: "migration", roles: ["tool"], since: "2026-10-01", context: 1 })
 ```
 
-- A query matches literal text, case-insensitively; a list matches any of its terms. All roles are searched by default, including tool arguments and output. `context: N` adds up to N neighboring visible events on either side of a hit, even outside the hit's filters. Neighbors are marked `search context`, and don't count toward `limit`.
-- An omitted or empty query returns one representative event per session, preferring the first visible user prompt, then the latest assistant event, then the latest visible event. With `roles`, it returns the latest matching event. Role/time filters apply before choosing representatives; `context` is ignored. Wildcard overviews consider most recently modified sessions first (least recently modified first with `since`).
+- `query` is required and non-empty, matching literal text case-insensitively; a list matches any of its non-empty terms. All roles are searched by default, including tool arguments and output. `context: N` adds up to N neighboring visible events on either side of a hit, even outside the hit's filters. Neighbors are marked `search context`, and don't count toward `limit`.
 - `since` and `until` are exclusive ISO 8601 times (local time without an offset). Untimed events are excluded by time bounds. `limit` counts from the newest end, or oldest end with `since`; default 20. Results are grouped by session, with seqs ascending inside each group. If more results are available, narrow by time, role, query or session pattern.
-- Only `history_search` accepts wildcard session patterns: `*` covers all available sessions, `pi:*` restricts to Pi, and `claude:prefix*` narrows the ID. All characters except `*` are literal.
+- Both `history_list` and `history_search` accept wildcard session patterns: `*` covers all available sessions, `pi:*` restricts to Pi, and `claude:prefix*` narrows the ID. All characters except `*` are literal.
 
 ## Read one event
 
@@ -33,7 +35,7 @@ history_read({ session: "claude:full-session-id", seq: 42, offset_chars: 120 })
 
 An explicit session is shown as `=== session <harness>:<full-id> ===` above list/search rows. Copy that full ID and the event's seq into `history_read`. If a preview header shows ` | offset_chars N`, use `offset_chars: N` to open that passage; a shortened preview ends with ` [truncated]`. Follow the continuation for more text. Without a session heading, omit `session` to read the current session. Seqs are local to a session.
 
-All three tools accept a full ID or unique prefix, optionally qualified by `pi:`, `claude:`, `codex:` or `dsh:`. Exact IDs take precedence over prefixes. An unqualified ID checks the current harness first. If no match or several matches are found, use a longer or harness-qualified ID. List/read reject wildcards. The three tools return plain text bounded to 32 KiB including notices and footers.
+All three tools accept a full ID or unique prefix, optionally qualified by `pi:`, `claude:`, `codex:` or `dsh:`. Exact IDs take precedence over prefixes. An unqualified ID checks the current harness first. If no match or several matches are found, use a longer or harness-qualified ID. `history_read` rejects wildcards. The three tools return plain text bounded to 32 KiB including notices and footers.
 
 ## Local discovery and limits
 

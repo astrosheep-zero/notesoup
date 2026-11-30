@@ -227,7 +227,7 @@ export class CorpusCollector {
 function selectPrepared(prepared: PreparedSelection, scoped: TimelineSelection, fits: (page: HistoryPage) => boolean, maxChars: number): HistoryPageResult {
 	const { candidates } = prepared;
 	// Keep a contiguous interval from the requested end, always presented oldest first.
-	const newest = scoped.after === undefined;
+	const newest = scoped.after === undefined && (scoped.before !== undefined || scoped.since === undefined);
 	const start = (count: number) => newest ? candidates.length - count : 0;
 	const pageFor = (count: number, preview?: HistoryPageItem) => pageData(prepared, start(count), start(count) + count, maxChars, preview);
 	let count = Math.min(Math.max(1, scoped.limit ?? 20), candidates.length);

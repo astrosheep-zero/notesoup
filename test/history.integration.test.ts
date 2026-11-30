@@ -48,8 +48,8 @@ async function listData(session: SessionManager, params: Parameters<typeof histo
 	return result.data;
 }
 
-async function searchData(session: SessionManager, params: Partial<Parameters<typeof historySearch.execute>[0]> = {}): Promise<Page> {
-	const result = await historySearch.execute({ query: "", ...params }, historyFromSession({ sessionManager: session }));
+async function searchData(session: SessionManager, params: Parameters<typeof historySearch.execute>[0]): Promise<Page> {
+	const result = await historySearch.execute(params, historyFromSession({ sessionManager: session }));
 	assert.ok(result.ok);
 	return result.data;
 }
@@ -87,11 +87,13 @@ test("Pi registers the shared history schemas", () => {
 	const listSchema = captured.tools.get("history_list")!.parameters;
 	assert.deepEqual(listSchema, historyList.parameters);
 	assert.ok(Check(listSchema, { after: 0, before: 10 }));
-	for (const params of [{ after: "2" }, { before: "2026-10-10" }, { after: -1 }, { query: "needle" }, { context: 1 }, { since: "2026-10-10" }, { until: "2026-10-10" }]) assert.equal(Check(listSchema, params), false);
+	assert.ok(Check(listSchema, { since: "2026-10-10", until: "2026-10-11" }));
+	for (const params of [{ after: "2" }, { before: "2026-10-10" }, { after: -1 }, { query: "needle" }, { context: 1 }]) assert.equal(Check(listSchema, params), false);
 	const searchSchema = captured.tools.get("history_search")!.parameters;
 	assert.deepEqual(searchSchema, historySearch.parameters);
 	assert.ok(Check(searchSchema, { since: "2026-10-10", query: "needle", context: 1 }));
 	assert.equal(Check(searchSchema, { after: 1 }), false);
+	assert.equal(Check(searchSchema, { session: "*" }), false);
 	assert.deepEqual(captured.tools.get("history_read")!.parameters, historyRead.parameters);
 });
 
@@ -220,10 +222,10 @@ test("query reports budget failures while tools refuse the page", async () => {
 		} },
 	};
 	const wrap = (text: string) => "x".repeat(TOOL_OUTPUT_MAX_BYTES + 1) + text;
-	for (const [operation, session] of [[historyList, undefined], [historyList, "pi:budget"], [historySearch, undefined], [historySearch, "pi:budget"], [historySearch, "*"]] as const) {
+	for (const [operation, session] of [[historyList, undefined], [historyList, "pi:budget"], [historyList, "*"], [historySearch, undefined], [historySearch, "pi:budget"], [historySearch, "*"]] as const) {
 		const result = operation === historyList
 			? await historyList.execute({ session }, context, wrap)
-			: await historySearch.execute({ session, query: "" }, context, wrap);
+			: await historySearch.execute({ session, query: "message" }, context, wrap);
 		assert.ok(!result.ok);
 		assert.equal(result.error.code, "page_too_large");
 	}
@@ -367,12 +369,23 @@ test("since and until accept exclusive ISO 8601 times, reading offset-less value
 	assert.deepEqual(await selected({ query: all, since: "2026-10-10T06:00Z" }), [3, 4]);
 	assert.deepEqual(await selected({ query: all, since: "2026-10-10T14:00:00+08:00" }), [3, 4]);
 	assert.deepEqual(await selected({ query: all, since: "2026-10-09T00:00:00Z", until: "2026-10-10T06:00Z" }), [1]);
-	const malformed = await historySearch.execute({ query: "", since: "yesterday" }, projection);
+	const listWindow = await historyList.execute({ since: "2026-10-09T00:00:00Z", until: "2026-10-11T00:00:00Z", limit: 2 }, projection);
+	assert.equal(listWindow.ok, true);
+	if (listWindow.ok) {
+		assert.deepEqual(listWindow.data.items.map((item) => item.seq), [1, 2]);
+		assert.equal(listWindow.data.has_newer, true);
+		const newerMatch = /→ newer: (\{[^\n]+\})/.exec(historyList.render(listWindow));
+		assert.ok(newerMatch);
+		const next = await historyList.execute(JSON.parse(newerMatch[1]!), projection);
+		assert.equal(next.ok, true);
+		if (next.ok) assert.deepEqual(next.data.items.map((item) => item.seq), [3, 4]);
+	}
+	const malformed = await historySearch.execute({ query: all, since: "yesterday" }, projection);
 	assert.ok(!malformed.ok);
 	assert.match(malformed.error.message, /since.*"yesterday"/);
 	for (const value of ["2026-02-30", "2026-13-01"]) {
 		for (const bound of ["since", "until"] as const) {
-			const invalid = await historySearch.execute({ query: "", [bound]: value }, projection);
+			const invalid = await historySearch.execute({ query: all, [bound]: value }, projection);
 			assert.ok(!invalid.ok);
 			assert.equal(invalid.error.code, "invalid_bounds");
 			assert.ok(invalid.error.message.includes(value));
@@ -688,7 +701,7 @@ test("compaction summary becomes context and is folded in the default list", asy
 	assert.deepEqual(contextItems.items.map((item) => [item.role, item.content]), [["context", "summary needle"]]);
 });
 
-test("a query covers every role, carries match offsets and treats empty queries as omitted", async () => {
+test("a query covers every role, carries match offsets and refuses empty queries", async () => {
 	const session = manager();
 	const captured = makeExtension(session);
 	const ctx = context(session);
@@ -705,9 +718,9 @@ test("a query covers every role, carries match offsets and treats empty queries 
 	assert.deepEqual((await searchData(session, { query: "absent" })).items, []);
 	assert.notEqual(rendered(absent).trim(), "", "an empty page says so instead of rendering nothing");
 	for (const query of ["", [], ["", ""]]) {
-		assert.deepEqual(await searchData(session, { query, context: 1 }), await searchData(session), "empty queries use overview and ignore context");
-		const filters: Partial<Parameters<typeof historySearch.execute>[0]> = { roles: ["context"] };
-		assert.deepEqual((await searchData(session, { ...filters, query })), (await searchData(session, filters)), "other filters still apply");
+		const empty = await historySearch.execute({ query, context: 1 }, historyFromSession({ sessionManager: session }));
+		assert.equal(empty.ok, false);
+		if (!empty.ok) assert.equal(empty.error.code, "invalid_query");
 	}
 	assert.deepEqual((await searchData(session, { query: ["", "needle"] })), all, "empty entries do not turn OR into match-all");
 });

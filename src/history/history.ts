@@ -52,7 +52,7 @@ export type HistoryWindow = { windowId: string; createdAt?: string; items: Histo
 export type HistoryProjection = { windows: HistoryWindow[]; highestSeq: number; branchSeqs: Set<number>; pairedResults: Map<number, number> };
 /** The filters one selection applies before paging: roles, seq bounds, and parsed epoch-ms time bounds. */
 export type HistoryBound = { seq: number } | { at: number };
-export type HistoryFilter = { roles?: HistoryRole[]; after?: HistoryBound; before?: HistoryBound };
+export type HistoryFilter = { roles?: HistoryRole[]; after?: HistoryBound; before?: HistoryBound; since?: number; until?: number };
 
 /** Native entries after the adapter allocates seqs and selects the active branch. */
 export type DecodedHistoryItem = {
@@ -256,8 +256,9 @@ function compareBound(event: HistoryEvent, bound: HistoryBound): number {
 	return "seq" in bound ? event.seq - bound.seq : eventTimestampMs(event) - bound.at;
 }
 
-export function matchesFilter(event: HistoryEvent, { after, before, roles }: HistoryFilter): boolean {
+export function matchesFilter(event: HistoryEvent, { after, before, since, until, roles }: HistoryFilter): boolean {
 	return (!after || compareBound(event, after) > 0) && (!before || compareBound(event, before) < 0)
+		&& (since === undefined || eventTimestampMs(event) > since) && (until === undefined || eventTimestampMs(event) < until)
 		&& (!roles || roles.includes(event.role));
 }
 

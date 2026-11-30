@@ -87,13 +87,16 @@ function renderTimelinePage(page: TimelinePage): string {
 
 type SearchPage = HistoryPage & { session?: string };
 
-function renderSearchPage(page: SearchPage): string {
+function renderCollectionPage(page: SearchPage, narrow: string): string {
 	const sessions = new Map(page.items.filter(item => !item.context).map(item => [item.session, [] as HistoryPageItem[]]));
 	for (const item of page.items) sessions.get(item.session)!.push(item);
 	const body = [...sessions].map(([session, items]) => sessionBanner(session) + items.sort((a, b) => a.seq - b.seq).map(renderPageItem).join("\n\n")).join("\n\n");
 	const directions = [page.has_older && "older", page.has_newer && "newer"].filter(Boolean).join("|");
-	return (page.notice ?? "") + (body || sessionBanner(page.session) + EMPTY_PAGE) + (directions ? `\n\n→ more ${directions} results: narrow with since/until, query, roles or the session pattern` : "");
+	return (page.notice ?? "") + (body || sessionBanner(page.session) + EMPTY_PAGE) + (directions ? `\n\n→ more ${directions} results: ${narrow}` : "");
 }
+
+const renderOverviewPage = (page: SearchPage) => renderCollectionPage(page, "narrow with since/until, roles or the session pattern");
+const renderSearchPage = (page: SearchPage) => renderCollectionPage(page, "narrow with since/until, query, roles or the session pattern");
 
 function renderRead(data: HistoryReadData): string {
 	const tool = toolHeader(data);
@@ -125,7 +128,7 @@ async function loadTimeline(context: HistoryContext, session: string | undefined
 	if (session === undefined) return success({ projection: await currentHistory(context) });
 	const selector = parseSessionSelector(session);
 	if (!selector.ok) return selector;
-	if (selector.data.wildcard) return failure("invalid_session", `${tool} needs one session ID or prefix. Use history_search for wildcards.`);
+	if (selector.data.wildcard) return failure("invalid_session", `${tool} needs one session ID or prefix. Use history_list or history_search for wildcards.`);
 	return loadNamedSession(context, selector.data);
 }
 
@@ -135,13 +138,24 @@ const sessionParameter = (description: string) => Type.Optional(Type.String({ mi
 const limitParameter = (description: string) => Type.Optional(Type.Integer({ minimum: 1, maximum: 500, description }));
 const previewParameter = Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_READ_WINDOW_CHARS, description: "Maximum characters per preview (default 2500)." }));
 const seqBound = (description: string) => Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description }));
+const timeBound = (description: string) => Type.Optional(Type.String({ description: `${description} ISO 8601 (local time if no offset).` }));
+
+function parseTimeBounds(params: { since?: string; until?: string }): Outcome<{ since?: number; until?: number }> {
+	const since = params.since === undefined ? undefined : parseIsoTimestamp(params.since);
+	const until = params.until === undefined ? undefined : parseIsoTimestamp(params.until);
+	if (params.since !== undefined && since === undefined) return failure("invalid_bounds", `since must be an ISO 8601 time; got ${JSON.stringify(params.since)}.`);
+	if (params.until !== undefined && until === undefined) return failure("invalid_bounds", `until must be an ISO 8601 time; got ${JSON.stringify(params.until)}.`);
+	return success({ since, until });
+}
 
 export const historyListParameters = Type.Object({
-	session: sessionParameter("One session ID or prefix (optionally harness-qualified, e.g. pi:abc), or a wildcard pattern (e.g. * or pi:*) for one representative event per session. Omit for the current session."),
+	session: sessionParameter("One session ID or prefix (optionally harness-qualified, e.g. pi:abc), or a wildcard pattern (e.g. * or pi:*) to list one representative event per session. Omit for the current session."),
 	roles: historyRoles(true),
-	after: seqBound("Exclusive seq; page forward. Use 0 to start at the beginning."),
-	before: seqBound("Exclusive seq; without after, take the newest eligible events."),
-	limit: limitParameter("Events per page (default 20); folded runs don't count."),
+	after: seqBound("Exclusive seq; page forward. Use 0 to start at the beginning. Single-session only."),
+	before: seqBound("Exclusive seq; without after, take the newest eligible events. Single-session only."),
+	since: timeBound("Exclusive start time; take oldest matching events or sessions first."),
+	until: timeBound("Exclusive end time; without since, take newest matching events or sessions first."),
+	limit: limitParameter("Events or sessions per page (default 20); folded runs don't count."),
 	max_chars_per_item: previewParameter,
 }, { additionalProperties: false });
 
@@ -152,41 +166,88 @@ export const historyList: Operation<typeof historyListParameters, TimelinePage |
 	parameters: historyListParameters,
 	async execute(params, context, wrapText = plainText) {
 		const { after, before, roles, limit, max_chars_per_item } = params;
+		const bounds = parseTimeBounds(params);
+		if (!bounds.ok) return bounds;
+		const { since, until } = bounds.data;
 		const selector = params.session === undefined ? undefined : parseSessionSelector(params.session);
-		if (selector?.ok && selector.data.wildcard) return historySearch.execute({ session: params.session, query: "", roles, limit, max_chars_per_item }, context, wrapText);
+		if (selector && !selector.ok) return selector;
+		if (selector?.ok && selector.data.wildcard) {
+			if (after !== undefined || before !== undefined) {
+				return failure("invalid_bounds", "after and before are seq numbers for a single session; use since and until with wildcard sessions.");
+			}
+			const wild = selector.data;
+			if (!("corpus" in context)) return failure("unknown_session", "Other sessions are unavailable here.");
+			const scoped: HistorySelection = {
+				after: since === undefined ? undefined : { at: since },
+				before: until === undefined ? undefined : { at: until },
+				roles,
+				limit,
+			};
+			const sessions = (await context.corpus.sessions(wild.harness)).filter((s) => matchesSession(s, wild));
+			sessions.sort((a, b) => (since !== undefined ? a.modifiedAt - b.modifiedAt : b.modifiedAt - a.modifiedAt) || sessionIdentity(a).localeCompare(sessionIdentity(b)));
+			const targetCount = Math.min(500, Math.max(1, limit ?? 20));
+			const collector = new CorpusCollector(scoped);
+			const notices: string[] = [];
+			let qualifying = 0, offset = 0;
+			while (offset < sessions.length && qualifying < targetCount) {
+				const batchSize = Math.min(WILDCARD_CONCURRENCY, targetCount - qualifying, sessions.length - offset);
+				const batch = sessions.slice(offset, offset + batchSize);
+				const loadedBatch = await Promise.all(batch.map((s) => loadOverviewSession(s, scoped)));
+				for (let i = 0; i < batch.length; i++) {
+					const s = batch[i]!;
+					const item = loadedBatch[i];
+					if (!item) continue;
+					const added = item.projection !== undefined
+						? collector.add(sessionIdentity(s), item.projection)
+						: collector.addRepresentative(sessionIdentity(s), item.event);
+					if (!added) continue;
+					qualifying++;
+					if (item.notice) notices.push(`session ${sessionIdentity(s)}: ${item.notice}`);
+				}
+				offset += batch.length;
+			}
+			const unvisited = offset < sessions.length;
+			const decorateOverview = (page: HistoryPage): SearchPage => ({ ...page, ...(notices.length ? { notice: notices.join("") } : {}) });
+			const overview = pageOutcome(collector.page((page) => fitsText(wrapText(renderOverviewPage(decorateOverview(page)))), max_chars_per_item ?? HISTORY_PREVIEW_CHARS, unvisited), "narrow with since/until, roles or the session pattern");
+			return overview.ok ? success(decorateOverview(overview.data)) : overview;
+		}
 		const loaded = await loadTimeline(context, params.session, "history_list");
 		if (!loaded.ok) return loaded;
 		const { projection, session, notice } = loaded.data;
-		const paging = { session, roles, limit, max_chars_per_item };
+		const paging = { session, roles, since: params.since, until: params.until, limit, max_chars_per_item };
 		const decorate = (page: HistoryPage): TimelinePage => ({ ...page, paging, ...(notice === undefined ? {} : { notice }) });
-		const result = pageOutcome(selectPage(projection, { roles, limit, after: after === undefined ? undefined : { seq: after }, before: before === undefined ? undefined : { seq: before } }, page => fitsText(wrapText(renderTimelinePage(decorate(page)))), max_chars_per_item ?? HISTORY_PREVIEW_CHARS), "narrow with after/before or specify roles");
+		const result = pageOutcome(selectPage(projection, {
+			roles, limit,
+			after: after === undefined ? undefined : { seq: after },
+			before: before === undefined ? undefined : { seq: before },
+			since, until,
+		}, page => fitsText(wrapText(renderTimelinePage(decorate(page)))), max_chars_per_item ?? HISTORY_PREVIEW_CHARS), "narrow with after/before, since/until or specify roles");
 		return result.ok ? success(decorate(result.data)) : result;
 	},
-	render: (result) => renderOutcome(result, (page) => "paging" in page ? renderTimelinePage(page) : renderSearchPage(page)),
+	render: (result) => renderOutcome(result, (page) => "paging" in page ? renderTimelinePage(page) : renderOverviewPage(page)),
 };
 
 /* ------------------------------------------------------------------ history_search */
 
-const timeBound = (description: string) => Type.Optional(Type.String({ description: `${description} ISO 8601 (local time if no offset).` }));
 export const historySearchParameters = Type.Object({
 	session: sessionParameter("Session ID, prefix, or wildcard pattern (e.g. * or pi:*). Omit for the current session."),
-	query: searchQuery("Case-insensitive literal text, or a list (any match). Pass an empty string for one representative event per session."),
+	query: searchQuery("Case-insensitive literal text, or a list (any match)."),
 	since: timeBound("Exclusive start time; take oldest matches first."),
 	until: timeBound("Exclusive end time; without since, take newest matches first."),
 	roles: historyRoles(),
-	context: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "Visible neighboring events on each side of a hit. Ignored without a query." })),
-	limit: limitParameter("Hits or sessions per page (default 20); search context doesn't count."),
+	context: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "Visible neighboring events on each side of a hit." })),
+	limit: limitParameter("Hits per page (default 20); search context doesn't count."),
 	max_chars_per_item: previewParameter,
 }, { additionalProperties: false });
 
 function searchSelection(params: Static<typeof historySearchParameters>): Outcome<HistorySelection> {
-	const since = params.since === undefined ? undefined : parseIsoTimestamp(params.since);
-	const until = params.until === undefined ? undefined : parseIsoTimestamp(params.until);
-	if (params.since !== undefined && since === undefined) return failure("invalid_bounds", `since must be an ISO 8601 time; got ${JSON.stringify(params.since)}.`);
-	if (params.until !== undefined && until === undefined) return failure("invalid_bounds", `until must be an ISO 8601 time; got ${JSON.stringify(params.until)}.`);
+	const bounds = parseTimeBounds(params);
+	if (!bounds.ok) return bounds;
+	const { since, until } = bounds.data;
 	try {
 		const query = searchQueries(params.query);
-		return success({ after: since === undefined ? undefined : { at: since }, before: until === undefined ? undefined : { at: until }, query: query.length ? query : undefined, roles: params.roles, context: params.context, limit: params.limit });
+		if (!query.length) return failure("invalid_query", "query must not be empty; use history_list to browse a timeline or list sessions.");
+		return success({ after: since === undefined ? undefined : { at: since }, before: until === undefined ? undefined : { at: until }, query, roles: params.roles, context: params.context, limit: params.limit });
 	} catch (error) {
 		if (error instanceof InvalidQueryError) return failure("invalid_query", error.message);
 		throw error;
@@ -196,7 +257,7 @@ function searchSelection(params: Static<typeof historySearchParameters>): Outcom
 export const historySearch: Operation<typeof historySearchParameters, SearchPage, [HistoryContext, HistoryTextWrapper?]> = {
 	name: "history_search",
 	label: "Search history",
-	description: "Find passages by literal text in one or more sessions, including tool arguments and output. Omit query to find sessions by representative events. Use the returned session, seq and offset with history_read.",
+	description: "Find passages by literal text in one or more sessions, including tool arguments and output. Use the returned session, seq and offset with history_read.",
 	parameters: historySearchParameters,
 	async execute(params, context, wrapText = plainText) {
 		const selection = searchSelection(params);
@@ -205,7 +266,7 @@ export const historySearch: Operation<typeof historySearchParameters, SearchPage
 		const { after, before, query } = scoped;
 		const collector = new CorpusCollector(scoped);
 		const notices: string[] = [];
-		let session: string | undefined, unvisited = false;
+		let session: string | undefined;
 		if (params.session === undefined) collector.add("", await currentHistory(context));
 		else {
 			const selector = parseSessionSelector(params.session);
@@ -220,53 +281,29 @@ export const historySearch: Operation<typeof historySearchParameters, SearchPage
 			} else {
 				if (!corpus) return failure("unknown_session", "Other sessions are unavailable here.");
 				const sessions = (await corpus.sessions(selector.data.harness)).filter((session) => matchesSession(session, selector.data));
-				if (query) {
-					const hasTimeBounds = after !== undefined || before !== undefined;
-					const noticesByIndex = new Array<string | undefined>(sessions.length);
-					let next = 0;
-					const workers = Math.min(WILDCARD_CONCURRENCY, sessions.length);
-					await Promise.all(Array.from({ length: workers }, async () => {
-						while (next < sessions.length) {
-							const index = next++;
-							const session = sessions[index]!;
-							if (hasTimeBounds && session.peekSummary) {
-								const summary = await session.peekSummary();
-								if (summary && resolveSummaryForSelection(summary, scoped).kind === "empty") continue;
-							}
-							const result = await loadHistorySession(session, query);
-							if (!result.ok || !result.data) continue;
-							collector.add(sessionIdentity(session), result.data.projection);
-							if (result.data.notice) noticesByIndex[index] = `session ${sessionIdentity(session)}: ${result.data.notice}`;
+				const hasTimeBounds = after !== undefined || before !== undefined;
+				const noticesByIndex = new Array<string | undefined>(sessions.length);
+				let next = 0;
+				const workers = Math.min(WILDCARD_CONCURRENCY, sessions.length);
+				await Promise.all(Array.from({ length: workers }, async () => {
+					while (next < sessions.length) {
+						const index = next++;
+						const session = sessions[index]!;
+						if (hasTimeBounds && session.peekSummary) {
+							const summary = await session.peekSummary();
+							if (summary && resolveSummaryForSelection(summary, scoped).kind === "empty") continue;
 						}
-					}));
-					for (const entry of noticesByIndex) if (entry) notices.push(entry);
-				} else {
-					sessions.sort((a, b) => (after ? a.modifiedAt - b.modifiedAt : b.modifiedAt - a.modifiedAt) || sessionIdentity(a).localeCompare(sessionIdentity(b)));
-					const targetCount = Math.min(500, Math.max(1, params.limit ?? 20));
-					let qualifying = 0, offset = 0;
-					for (; offset < sessions.length && qualifying < targetCount;) {
-						const batchSize = Math.min(WILDCARD_CONCURRENCY, targetCount - qualifying, sessions.length - offset);
-						const batch = sessions.slice(offset, offset + batchSize);
-						const loaded = await Promise.all(batch.map((session) => loadOverviewSession(session, scoped)));
-						for (let i = 0; i < batch.length; i++) {
-							const session = batch[i]!;
-							const item = loaded[i];
-							if (!item) continue;
-							const added = item.projection !== undefined
-								? collector.add(sessionIdentity(session), item.projection)
-								: collector.addRepresentative(sessionIdentity(session), item.event);
-							if (!added) continue;
-							qualifying++;
-							if (item.notice) notices.push(`session ${sessionIdentity(session)}: ${item.notice}`);
-						}
-						offset += batch.length;
+						const result = await loadHistorySession(session, query);
+						if (!result.ok || !result.data) continue;
+						collector.add(sessionIdentity(session), result.data.projection);
+						if (result.data.notice) noticesByIndex[index] = `session ${sessionIdentity(session)}: ${result.data.notice}`;
 					}
-					unvisited = offset < sessions.length;
-				}
+				}));
+				for (const entry of noticesByIndex) if (entry) notices.push(entry);
 			}
 		}
 		const decorate = (page: HistoryPage): SearchPage => ({ ...page, ...(session === undefined ? {} : { session }), ...(notices.length ? { notice: notices.join("") } : {}) });
-		const result = pageOutcome(collector.page(page => fitsText(wrapText(renderSearchPage(decorate(page)))), params.max_chars_per_item ?? HISTORY_PREVIEW_CHARS, unvisited), "narrow with since/until, query, roles or the session pattern");
+		const result = pageOutcome(collector.page(page => fitsText(wrapText(renderSearchPage(decorate(page)))), params.max_chars_per_item ?? HISTORY_PREVIEW_CHARS), "narrow with since/until, query, roles or the session pattern");
 		return result.ok ? success(decorate(result.data)) : result;
 	},
 	render: (result) => renderOutcome(result, renderSearchPage),
