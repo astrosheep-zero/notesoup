@@ -7,7 +7,7 @@ import { VERSION, defineTool, type ExtensionAPI, type ExtensionCommandContext, t
 import { registerBudget } from "./budget.js";
 import { DREAM_NAMESPACE, HISTORY_NAMESPACE, NOTES_NAMESPACE, output } from "./tool-result.js";
 import { emptyBrainRenderers } from "./render.js";
-import { currentReset, currentWindowId, isCheckpointBackedReset, isNotesoupEnabled, isNotesoupSkillPath, isWindowBoot, isWindowBootEntry, isWindowMarker, markerResetOrigin, projectRootWindow, projectWindow, rootWindowId, stripNotesoupProjection, type WindowMarker } from "./window.js";
+import { activeBranchTail, currentReset, currentWindowId, isCheckpointBackedReset, isNotesoupEnabled, isNotesoupSkillPath, isWindowBoot, isWindowBootEntry, isWindowMarker, markerResetOrigin, projectRootWindow, projectWindow, stripNotesoupProjection, type WindowMarker } from "./window.js";
 import { registerResetLifecycle } from "./reset/lifecycle.js";
 import { buildResetDrafts, LAST_WORD_ADVERTISED_CHARS, MAX_LAST_WORD_CHARS, repairResetTail, sanitizeLastWord } from "./reset/artifacts.js";
 import { BOOT_TYPE, ENABLED_TYPE, MANUAL_WIPE_TYPE } from "./entries.js";
@@ -86,17 +86,17 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 			ctx.sessionManager.getSessionId() === sessionId && currentWindowId(ctx) === windowId;
 		await repairResetTail(pi, ctx, reset, notifyIncompleteNotes, stillCurrent);
 	};
-	/** Root windows boot lazily, right before the first provider-facing turn of the window. */
-	const buildLazyRootBoot = async (ctx: ExtensionContext, isCurrent: () => boolean): Promise<BootMessage | undefined> => {
+	/** Root windows (or windows after a native compaction while off) boot lazily before the first provider-facing turn. */
+	const buildLazyBoot = async (ctx: ExtensionContext, isCurrent: () => boolean): Promise<BootMessage | undefined> => {
 		if (currentReset(ctx)) return undefined;
 		const sessionId = ctx.sessionManager.getSessionId();
-		const windowId = rootWindowId(sessionId);
+		const windowId = currentWindowId(ctx);
 		const hasBoot = () =>
-			ctx.sessionManager.getBranch().some((entry) => isWindowBootEntry(entry, windowId)) ||
+			activeBranchTail(ctx.sessionManager.getBranch()).some((entry) => isWindowBootEntry(entry, windowId)) ||
 			ctx.sessionManager.buildSessionProjection().messages.some((message) => isWindowBoot(message, windowId));
 		if (hasBoot()) return undefined;
 		const stillCurrent = () => isCurrent() && ctx.signal?.aborted !== true &&
-			ctx.sessionManager.getSessionId() === sessionId && currentWindowId(ctx) === windowId;
+			ctx.sessionManager.getSessionId() === sessionId && currentWindowId(ctx) === windowId && !currentReset(ctx);
 		const boot = await buildBootMessage(ctx, windowId, nextHistorySeq(ctx), notifyIncompleteNotes, stillCurrent);
 		if (!stillCurrent() || hasBoot()) return undefined;
 		return boot;
@@ -112,7 +112,7 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 		maybeSendMarker(pi, ctx);
 		if (!currentReset(ctx) && !(event.messageType === "custom" && event.message.customType === MANUAL_WIPE_TYPE)) {
 			const generation = lifecycleGeneration;
-			const boot = await buildLazyRootBoot(ctx, () => generation === lifecycleGeneration && isEnabled(ctx));
+			const boot = await buildLazyBoot(ctx, () => generation === lifecycleGeneration && isEnabled(ctx));
 			if (boot) return { message: boot };
 		}
 		return undefined;
@@ -162,7 +162,7 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 	// root windows only refresh a forked boot identity and retain the copied root transcript.
 	pi.on("context_with_system", (event, ctx) => {
 		const reset = currentReset(ctx);
-		const windowId = reset?.data.windowId ?? rootWindowId(ctx.sessionManager.getSessionId());
+		const windowId = currentWindowId(ctx);
 		try {
 			const projected = reset ? projectWindow(event.messages, windowId) : projectRootWindow(event.messages, windowId);
 			return { messages: isEnabled(ctx) ? projected : stripNotesoupProjection(projected, notesoupSkillDirs) };
@@ -287,7 +287,7 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 	pi.on("input", async (event, ctx) => {
 		if (!ctx.isIdle() || event.streamingBehavior || !isEnabled(ctx) || currentReset(ctx)) return undefined;
 		const generation = lifecycleGeneration;
-		const boot = await buildLazyRootBoot(ctx, () => generation === lifecycleGeneration && isEnabled(ctx));
+		const boot = await buildLazyBoot(ctx, () => generation === lifecycleGeneration && isEnabled(ctx));
 		if (boot) sendBoot(pi, boot);
 		return undefined;
 	});

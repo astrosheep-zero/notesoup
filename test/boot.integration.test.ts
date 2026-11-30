@@ -8,7 +8,7 @@ import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { historyFromSession } from "../plugins/pi/history.js";
-import { BOOT_TYPE, GUIDANCE_TYPE, MARKER_TYPE, RESET_MARKER_TYPE } from "../plugins/pi/entries.js";
+import { BOOT_TYPE, GUIDANCE_TYPE, MARKER_TYPE, RESET_MARKER_TYPE, WARNING_TYPE } from "../plugins/pi/entries.js";
 import { MAPS_BLOCK, NOTES_PROTOCOL_OPEN_TAG, WINDOW_IDENTITY_CLOSE_TAG, WINDOW_IDENTITY_OPEN_TAG } from "../src/boot/text.js";
 import { NOTESOUP_TOOL_NAMES, rootWindowId } from "../plugins/pi/window.js";
 import { FORCED_CONTINUATIONS, NORMAL_CONTINUATIONS } from "../src/budget/text.js";
@@ -395,20 +395,80 @@ test("a marker tail followed by real conversation is never repaired", async () =
 	assert.equal(sessionManager.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === CONTINUATION_TYPE).length, 0, "no continuation is appended after real work");
 });
 
-test("off preserves an existing marker window and still cancels native compaction", async () => {
+test("off preserves an existing reset window before compaction, allows native compaction, and lets re-enabling re-boot cleanly", async () => {
 	const sessionManager = manager();
 	const captured = makeExtension(sessionManager);
 	const ctx = context(sessionManager);
 	appendText(sessionManager, "user", "old context must stay hidden");
 	const windowId = "pcw:test:existing";
+	sessionManager.appendCompaction("", null, 0);
 	sessionManager.appendCustomEntry(RESET_MARKER_TYPE, { windowId });
 	sessionManager.appendCustomMessageEntry(BOOT_TYPE, "fresh boot", false, { windowId });
+	sessionManager.appendCustomMessageEntry(WARNING_TYPE, "old warning", false);
+	appendText(sessionManager, "user", "post-reset message");
 	await runCommand(captured, "notesoup", "off", ctx);
+
 	const before = await runManualCompact(captured, ctx);
-	assert.deepEqual(before, { cancel: true });
-	const projected = await runContextWithSystemHook(captured, ctx, sessionManager.buildSessionContext().messages);
-	assert.equal(JSON.stringify(projected?.messages ?? []).includes("old context must stay hidden"), false);
+	assert.equal(before, undefined, "off hands manual/auto compaction back to native Pi");
+	const beforeCompact = await runContextWithSystemHook(captured, ctx, sessionManager.buildSessionProjection().messages);
+	const beforeMessages = (beforeCompact?.messages ?? []) as AgentMessage[];
+	assert.equal(JSON.stringify(beforeMessages).includes("old context must stay hidden"), false);
+	assert.equal(beforeMessages.some((m) => m.role === "compactionSummary"), false, "empty reset wrapper stays hidden before native compaction");
 	assert.equal(historyFromSession(ctx).windows.at(-1)?.windowId, windowId);
+
+	// Native compaction runs while off and compacts away the old boot and warning.
+	const keptId = appendText(sessionManager, "user", "kept after native compact");
+	sessionManager.appendCompaction("NATIVE_COMPACT_SUMMARY", keptId, 12_000);
+	appendText(sessionManager, "user", "after native compact");
+	const afterCompactOff = await runContextWithSystemHook(captured, ctx, sessionManager.buildSessionProjection().messages);
+	const offJson = JSON.stringify(afterCompactOff?.messages ?? []);
+	assert.ok(offJson.includes("NATIVE_COMPACT_SUMMARY"), "native compaction summary reaches the model while off");
+	assert.ok(offJson.includes("kept after native compact"));
+	assert.equal(offJson.includes("old context must stay hidden"), false);
+	assert.equal(historyFromSession(ctx).windows.at(-1)?.windowId, windowId);
+
+	// Re-enabling notesoup after native compaction lazily re-boots for the current window and resets warning eligibility.
+	await runCommand(captured, "notesoup", "on", ctx);
+	const started = await runBeforeAgentStart(captured, ctx);
+	const bootMsg = started.result?.message as { customType?: string; content?: string; details?: { windowId?: string } } | undefined;
+	assert.equal(bootMsg?.customType, BOOT_TYPE, "re-enabling after native compaction injects a fresh boot");
+	assert.deepEqual(bootMsg?.details, { windowId }, "the fresh boot stays on the branch's logical window");
+	sessionManager.appendCustomMessageEntry(BOOT_TYPE, bootMsg!.content!, false, bootMsg!.details);
+	const afterCompactOn = await runContextWithSystemHook(captured, ctx, sessionManager.buildSessionProjection().messages);
+	const onMessages = (afterCompactOn?.messages ?? []) as AgentMessage[];
+	const onJson = JSON.stringify(onMessages);
+	assert.ok(onJson.includes("NATIVE_COMPACT_SUMMARY"), "re-enabling notesoup preserves the native compaction summary");
+	assert.equal(onMessages.some((m) => m.role === "custom" && m.customType === BOOT_TYPE), true);
+	const low = context(sessionManager, undefined, { tokens: 170_000, contextWindow: 200_000, percent: 85 });
+	const budgetHook = await runContextHook(captured, low);
+	const budgetMessages = (budgetHook?.messages ?? []) as AgentMessage[];
+	assert.equal(budgetMessages.some((m) => m.role === "custom" && m.customType === WARNING_TYPE), true, "warning eligibility resets after native compaction");
+});
+
+test("native compaction that retains an earlier reset boot does not slice away the native summary", async () => {
+	const sessionManager = manager();
+	const captured = makeExtension(sessionManager);
+	const ctx = context(sessionManager);
+	const windowId = "pcw:test:retained-boot";
+	sessionManager.appendCompaction("", null, 0);
+	sessionManager.appendCustomEntry(RESET_MARKER_TYPE, { windowId });
+	const bootId = sessionManager.appendCustomMessageEntry(BOOT_TYPE, "retained boot", false, { windowId });
+	appendText(sessionManager, "user", "kept user turn");
+	await runCommand(captured, "notesoup", "off", ctx);
+	sessionManager.appendCompaction("RETAINED_BOOT_NATIVE_SUMMARY", bootId, 12_000);
+
+	const projectedOff = await runContextWithSystemHook(captured, ctx, sessionManager.buildSessionProjection().messages);
+	const offMessages = (projectedOff?.messages ?? []) as AgentMessage[];
+	assert.ok(JSON.stringify(offMessages).includes("RETAINED_BOOT_NATIVE_SUMMARY"));
+	assert.equal(offMessages.some((m) => m.role === "custom" && m.customType === BOOT_TYPE), false, "retained boot stays stripped while off");
+
+	await runCommand(captured, "notesoup", "on", ctx);
+	const started = await runBeforeAgentStart(captured, ctx);
+	assert.equal(started.result, undefined, "retained boot is reused without emitting a duplicate");
+	const projectedOn = await runContextWithSystemHook(captured, ctx, sessionManager.buildSessionProjection().messages);
+	const onMessages = (projectedOn?.messages ?? []) as AgentMessage[];
+	assert.ok(JSON.stringify(onMessages).includes("RETAINED_BOOT_NATIVE_SUMMARY"));
+	assert.equal(onMessages.some((m) => m.role === "custom" && m.customType === BOOT_TYPE), true);
 });
 
 test("empty_brain uses one turn boundary and never calls ctx.compact", async () => {

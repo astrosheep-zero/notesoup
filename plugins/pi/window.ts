@@ -28,14 +28,25 @@ export function markerResetOrigin(marker: WindowMarker): ResetOrigin {
 	return marker.data.origin === "forced" ? "forced" : "normal";
 }
 
-/** Only the active branch can supply a window boundary. */
-export function currentReset(ctx: SessionReader): WindowMarker | undefined {
-	const branch = ctx.sessionManager.getBranch();
-	for (let i = branch.length - 1; i >= 0; i--) {
-		const entry = branch[i];
+function lastWindowMarker(entries: readonly SessionEntry[]): WindowMarker | undefined {
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const entry = entries[i];
 		if (entry && isWindowMarker(entry)) return entry;
 	}
 	return undefined;
+}
+
+/** Branch entries after the latest compaction, or the full branch before any compaction. */
+export function activeBranchTail(branch: readonly SessionEntry[]): readonly SessionEntry[] {
+	for (let i = branch.length - 1; i >= 0; i--) {
+		if (branch[i]?.type === "compaction") return branch.slice(i + 1);
+	}
+	return branch;
+}
+
+/** Only a reset marker still ahead of any later native compaction owns the active projection boundary. */
+export function currentReset(ctx: SessionReader): WindowMarker | undefined {
+	return lastWindowMarker(activeBranchTail(ctx.sessionManager.getBranch()));
 }
 
 /** The explicit `/notesoup on|off|reset` choice for this branch, or undefined when never chosen. */
@@ -103,20 +114,21 @@ export function rootWindowId(sessionId: string): string {
 	return `pcw:${sessionId.slice(0, 8)}:root`;
 }
 
-/** Persisted messages in the active window, excluding earlier windows on this branch. */
+/** Persisted messages in the active window segment, excluding earlier windows and compacted prefixes. */
 export function hasWindowMessage(ctx: SessionReader, customType: string): boolean {
 	const branch = ctx.sessionManager.getBranch();
 	for (let i = branch.length - 1; i >= 0; i--) {
 		const entry = branch[i];
-		if (isWindowMarker(entry)) break;
+		if (!entry) continue;
+		if (isWindowMarker(entry) || entry.type === "compaction") break;
 		if (entry.type === "custom_message" && entry.customType === customType) return true;
 	}
 	return false;
 }
 
-/** The root or latest durable marker on the active branch. */
+/** The root or latest durable window identity on the active branch, matching history windows. */
 export function currentWindowId(ctx: SessionReader): string {
-	return currentReset(ctx)?.data.windowId ?? rootWindowId(ctx.sessionManager.getSessionId());
+	return lastWindowMarker(ctx.sessionManager.getBranch())?.data.windowId ?? rootWindowId(ctx.sessionManager.getSessionId());
 }
 
 /** The durable window active just before the marker: the last earlier marker, else the root window. */

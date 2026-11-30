@@ -366,8 +366,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 	pi.on("session_before_compact", (event, ctx) => {
 		if (!sessionActive) return undefined;
 		if (event.signal.aborted) return { cancel: true };
-		const markerExists = currentReset(ctx) !== undefined;
-		if (options.isEnabled(ctx) || markerExists) {
+		if (options.isEnabled(ctx)) {
 			if (event.reason === "manual") {
 				ctx.ui.notify("🥣 No compacting brains here · use /fresh-window", "warning");
 			}

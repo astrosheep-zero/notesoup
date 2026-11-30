@@ -2051,3 +2051,64 @@ test("real AgentSession: /notesoup off strips teaching, skills and tools, surviv
 		fixture.close();
 	}
 });
+
+test("real AgentSession: /notesoup off after reset allows native compaction and /notesoup on re-boots cleanly", async () => {
+	let fixture!: Fixture;
+	fixture = await openFixture({
+		compactionEnabled: true,
+		tools: [...NOTESOUP_TOOL_NAMES],
+		script: (request, context) => {
+			if (request === 1) {
+				return assistant(fixture, [{ type: "toolCall", id: "wipe-1", name: "empty_brain", arguments: {} }], "toolUse");
+			}
+			if (request === 2) {
+				return assistant(fixture, [{ type: "text", text: "POST_RESET_REPLY" }]);
+			}
+			if (request === 3) {
+				const rendered = text(context);
+				assert.equal(rendered.includes("PRE_RESET_SENTINEL"), false, "pre-reset history stays hidden while off");
+				assert.equal(context.messages.some((m) => m.role === "compactionSummary"), false, "empty reset wrapper stays stripped before native compaction");
+				return assistant(fixture, [{ type: "text", text: "OFF_BEFORE_COMPACT_REPLY" }]);
+			}
+			if (request === 4) {
+				const rendered = text(context);
+				assert.ok(rendered.includes("NATIVE_SUMMARY_WHILE_OFF"), "native compaction summary reaches the model while off");
+				assert.equal(rendered.includes("PRE_RESET_SENTINEL"), false);
+				return assistant(fixture, [{ type: "text", text: "OFF_AFTER_COMPACT_REPLY" }]);
+			}
+			if (request === 5) {
+				const rendered = text(context);
+				assert.ok(rendered.includes("NATIVE_SUMMARY_WHILE_OFF"), "re-enabling notesoup keeps the native compaction summary");
+				assert.ok(context.messages.some((m) => m.role === "custom" && m.customType === BOOT_TYPE), "re-enabling notesoup lazily injects a fresh boot");
+				return assistant(fixture, [{ type: "text", text: "BACK_ON_REPLY" }]);
+			}
+			return assistant(fixture, [{ type: "text", text: `reply-${request}` }]);
+		},
+	});
+	try {
+		await fixture.session.prompt("PRE_RESET_SENTINEL");
+		await fixture.session.waitForIdle();
+		assert.equal(resetMarkers(fixture).length, 1);
+
+		await fixture.session.prompt("/notesoup off");
+		await fixture.session.prompt("OFF_BEFORE_COMPACT_PROMPT");
+		await fixture.session.waitForIdle();
+		assert.equal(fixture.requests.length, 3);
+
+		// Simulate Pi native compaction landing while notesoup is off (keeping only the latest turn).
+		const keptId = [...fixture.sessionManager.getBranch()].reverse().find((entry) => entry.type === "message")?.id ?? null;
+		fixture.sessionManager.appendCompaction("NATIVE_SUMMARY_WHILE_OFF", keptId, 42_000);
+
+		await fixture.session.prompt("OFF_AFTER_COMPACT_PROMPT");
+		await fixture.session.waitForIdle();
+		assert.equal(fixture.requests.length, 4);
+
+		await fixture.session.prompt("/notesoup on");
+		await fixture.session.prompt("BACK_ON_PROMPT");
+		await fixture.session.waitForIdle();
+		assert.equal(fixture.requests.length, 5);
+		assert.equal(bootEntries(fixture).length, 3, "root boot + reset boot + post-compaction re-enable boot");
+	} finally {
+		fixture.close();
+	}
+});

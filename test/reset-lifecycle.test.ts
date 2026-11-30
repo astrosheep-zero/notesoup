@@ -254,7 +254,7 @@ test("manual /empty spans tool turns and commits the stop at settlement", async 
 	assert.equal(settle.continue, false, "a manual wipe does not continue after the reset");
 });
 
-test("off stops future automatic/manual reset requests while an existing marker remains authoritative", async () => {
+test("off stops future automatic/manual reset requests and hands compaction back to native Pi", async () => {
 	const h = harness();
 	await h.callTool("empty_brain");
 	const first = resultEntries(await h.emit("turn_end", fakeBoundaryEvent()));
@@ -269,7 +269,7 @@ test("off stops future automatic/manual reset requests while an existing marker 
 		preparation: { tokensBefore: 100, firstKeptEntryId: null, keptMessages: [], droppedMessages: [] },
 		signal: new AbortController().signal,
 	});
-	assert.deepEqual(before.at(-1), { cancel: true }, "/compact is canceled when an existing marker would expose old canonical history");
+	assert.equal(before.at(-1), undefined, "off lets native Pi compaction run even after an earlier reset");
 	const afterOff = resultEntries(await h.emit("turn_end", fakeBoundaryEvent()));
 	assert.equal(afterOff.entries.length, 0, "off does not create another reset");
 	await h.runCommand("notesoup", "on");
