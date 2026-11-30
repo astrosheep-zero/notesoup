@@ -161,9 +161,9 @@ test("recipes expand a fold at seq 1 and read its neighborhood from the start", 
 	assert.ok(data(await historyList.execute(nearby, ctx)).items.length > 0);
 });
 
-test("wildcard refusals precede discovery, and read accepts no wildcard selector", async () => {
+test("history_list delegates wildcards to discovery, while read accepts no wildcard selector", async () => {
 	const ctx: HistoryContext = { current: () => { throw new Error("must not load current"); }, corpus: { currentHarness: "pi", sessions: async () => { throw new Error("must not discover"); } } };
-	assert.match(refusal(await historyList.execute({ session: "pi:*" }, ctx), "invalid_session"), /history_search/);
+	await assert.rejects(async () => historyList.execute({ session: "pi:*" }, ctx), /must not discover/);
 	refusal(await historyRead.execute({ session: "*", seq: 1 }, ctx), "invalid_session");
 	refusal(await historySearch.execute({ session: "*", query: "", since: "3" }, ctx), "invalid_bounds");
 });

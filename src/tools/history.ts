@@ -137,7 +137,7 @@ const previewParameter = Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_R
 const seqBound = (description: string) => Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description }));
 
 export const historyListParameters = Type.Object({
-	session: sessionParameter("One session ID or prefix (optionally harness-qualified, e.g. pi:abc). Omit for the current session."),
+	session: sessionParameter("One session ID or prefix (optionally harness-qualified, e.g. pi:abc), or a wildcard pattern (e.g. * or pi:*) for one representative event per session. Omit for the current session."),
 	roles: historyRoles(true),
 	after: seqBound("Exclusive seq; page forward. Use 0 to start at the beginning."),
 	before: seqBound("Exclusive seq; without after, take the newest eligible events."),
@@ -145,13 +145,15 @@ export const historyListParameters = Type.Object({
 	max_chars_per_item: previewParameter,
 }, { additionalProperties: false });
 
-export const historyList: Operation<typeof historyListParameters, TimelinePage, [HistoryContext, HistoryTextWrapper?]> = {
+export const historyList: Operation<typeof historyListParameters, TimelinePage | SearchPage, [HistoryContext, HistoryTextWrapper?]> = {
 	name: "history_list",
 	label: "Browse history",
-	description: "Browse one session's timeline, oldest to newest. Follow older/newer to page, expand to see folded events, or use history_read to read one event.",
+	description: "Browse one session's timeline, oldest to newest; or use a wildcard pattern (e.g. * or pi:*) to list one representative event per session. Follow older/newer to page, expand to see folded events, or use history_read to read one event.",
 	parameters: historyListParameters,
 	async execute(params, context, wrapText = plainText) {
 		const { after, before, roles, limit, max_chars_per_item } = params;
+		const selector = params.session === undefined ? undefined : parseSessionSelector(params.session);
+		if (selector?.ok && selector.data.wildcard) return historySearch.execute({ session: params.session, query: "", roles, limit, max_chars_per_item }, context, wrapText);
 		const loaded = await loadTimeline(context, params.session, "history_list");
 		if (!loaded.ok) return loaded;
 		const { projection, session, notice } = loaded.data;
@@ -160,7 +162,7 @@ export const historyList: Operation<typeof historyListParameters, TimelinePage, 
 		const result = pageOutcome(selectPage(projection, { roles, limit, after: after === undefined ? undefined : { seq: after }, before: before === undefined ? undefined : { seq: before } }, page => fitsText(wrapText(renderTimelinePage(decorate(page)))), max_chars_per_item ?? HISTORY_PREVIEW_CHARS), "narrow with after/before or specify roles");
 		return result.ok ? success(decorate(result.data)) : result;
 	},
-	render: (result) => renderOutcome(result, renderTimelinePage),
+	render: (result) => renderOutcome(result, (page) => "paging" in page ? renderTimelinePage(page) : renderSearchPage(page)),
 };
 
 /* ------------------------------------------------------------------ history_search */
