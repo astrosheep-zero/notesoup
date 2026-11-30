@@ -1,6 +1,6 @@
 /** Host-neutral history operations: bounded plain-text output. */
 import { Type, type Static } from "typebox";
-import { HISTORY_PREVIEW_CHARS, MAX_READ_WINDOW_CHARS, TOOL_OUTPUT_LIMIT } from "./output.js";
+import { HISTORY_PREVIEW_CHARS, HISTORY_READ_WINDOW_CHARS, MAX_READ_WINDOW_CHARS, TOOL_OUTPUT_LIMIT } from "./output.js";
 import { failure, success, type Outcome } from "../result.js";
 import { fitsText, readTextWindow, renderOutcome, renderTextWindow, TextWindowRequestSchema, type TextWindow, type Operation } from "./result.js";
 import { historyRoles, parseIsoTimestamp, searchQuery } from "./schema.js";
@@ -133,7 +133,7 @@ async function loadTimeline(context: HistoryContext, session: string | undefined
 
 const sessionParameter = (description: string) => Type.Optional(Type.String({ minLength: 1, description }));
 const limitParameter = (description: string) => Type.Optional(Type.Integer({ minimum: 1, maximum: 500, description }));
-const previewParameter = Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_READ_WINDOW_CHARS, description: "Maximum characters per preview." }));
+const previewParameter = Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_READ_WINDOW_CHARS, description: "Maximum characters per preview (default 2500)." }));
 const seqBound = (description: string) => Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description }));
 
 export const historyListParameters = Type.Object({
@@ -168,7 +168,7 @@ export const historyList: Operation<typeof historyListParameters, TimelinePage, 
 const timeBound = (description: string) => Type.Optional(Type.String({ description: `${description} ISO 8601 (local time if no offset).` }));
 export const historySearchParameters = Type.Object({
 	session: sessionParameter("Session ID, prefix, or wildcard pattern (e.g. * or pi:*). Omit for the current session."),
-	query: Type.Optional(searchQuery("Case-insensitive literal text, or a list (any match). Omit or leave empty for one representative event per session.")),
+	query: searchQuery("Case-insensitive literal text, or a list (any match). Pass an empty string for one representative event per session."),
 	since: timeBound("Exclusive start time; take oldest matches first."),
 	until: timeBound("Exclusive end time; without since, take newest matches first."),
 	roles: historyRoles(),
@@ -305,7 +305,7 @@ export const historyRead: Operation<typeof historyReadParameters, HistoryReadDat
 		return readTextWindow(
 			document,
 			params.offset_chars,
-			params.max_chars,
+			params.max_chars ?? HISTORY_READ_WINDOW_CHARS,
 			(window) => ({
 				...identity,
 				seq: item.seq,

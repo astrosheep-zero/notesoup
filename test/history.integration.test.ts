@@ -48,8 +48,8 @@ async function listData(session: SessionManager, params: Parameters<typeof histo
 	return result.data;
 }
 
-async function searchData(session: SessionManager, params: Parameters<typeof historySearch.execute>[0] = {}): Promise<Page> {
-	const result = await historySearch.execute(params, historyFromSession({ sessionManager: session }));
+async function searchData(session: SessionManager, params: Partial<Parameters<typeof historySearch.execute>[0]> = {}): Promise<Page> {
+	const result = await historySearch.execute({ query: "", ...params }, historyFromSession({ sessionManager: session }));
 	assert.ok(result.ok);
 	return result.data;
 }
@@ -221,7 +221,9 @@ test("query reports budget failures while tools refuse the page", async () => {
 	};
 	const wrap = (text: string) => "x".repeat(TOOL_OUTPUT_MAX_BYTES + 1) + text;
 	for (const [operation, session] of [[historyList, undefined], [historyList, "pi:budget"], [historySearch, undefined], [historySearch, "pi:budget"], [historySearch, "*"]] as const) {
-		const result = await operation.execute({ session }, context, wrap);
+		const result = operation === historyList
+			? await historyList.execute({ session }, context, wrap)
+			: await historySearch.execute({ session, query: "" }, context, wrap);
 		assert.ok(!result.ok);
 		assert.equal(result.error.code, "page_too_large");
 	}
@@ -365,12 +367,12 @@ test("since and until accept exclusive ISO 8601 times, reading offset-less value
 	assert.deepEqual(await selected({ query: all, since: "2026-10-10T06:00Z" }), [3, 4]);
 	assert.deepEqual(await selected({ query: all, since: "2026-10-10T14:00:00+08:00" }), [3, 4]);
 	assert.deepEqual(await selected({ query: all, since: "2026-10-09T00:00:00Z", until: "2026-10-10T06:00Z" }), [1]);
-	const malformed = await historySearch.execute({ since: "yesterday" }, projection);
+	const malformed = await historySearch.execute({ query: "", since: "yesterday" }, projection);
 	assert.ok(!malformed.ok);
 	assert.match(malformed.error.message, /since.*"yesterday"/);
 	for (const value of ["2026-02-30", "2026-13-01"]) {
 		for (const bound of ["since", "until"] as const) {
-			const invalid = await historySearch.execute({ [bound]: value }, projection);
+			const invalid = await historySearch.execute({ query: "", [bound]: value }, projection);
 			assert.ok(!invalid.ok);
 			assert.equal(invalid.error.code, "invalid_bounds");
 			assert.ok(invalid.error.message.includes(value));
@@ -704,7 +706,7 @@ test("a query covers every role, carries match offsets and treats empty queries 
 	assert.notEqual(rendered(absent).trim(), "", "an empty page says so instead of rendering nothing");
 	for (const query of ["", [], ["", ""]]) {
 		assert.deepEqual(await searchData(session, { query, context: 1 }), await searchData(session), "empty queries use overview and ignore context");
-		const filters: Parameters<typeof historySearch.execute>[0] = { roles: ["context"] };
+		const filters: Partial<Parameters<typeof historySearch.execute>[0]> = { roles: ["context"] };
 		assert.deepEqual((await searchData(session, { ...filters, query })), (await searchData(session, filters)), "other filters still apply");
 	}
 	assert.deepEqual((await searchData(session, { query: ["", "needle"] })), all, "empty entries do not turn OR into match-all");
