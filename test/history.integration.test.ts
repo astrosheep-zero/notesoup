@@ -213,7 +213,7 @@ test("query reports budget failures while tools refuse the page", async () => {
 	const projection = projectHistory([{ windowId: "w1", items: [{ seq: 1, windowId: "w1", role: "user", text: "message" }] }], 1, new Set([1]));
 	assert.deepEqual(selectPage(projection, {}, () => false, 100), { ok: false, pageTooLarge: true });
 	const collector = new CorpusCollector({});
-	collector.add("pi:budget", projection);
+	collector.addRepresentative("pi:budget", projection);
 	assert.deepEqual(collector.page(() => false, 100), { ok: false, pageTooLarge: true });
 	const context = {
 		current: () => projection,

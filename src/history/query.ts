@@ -170,11 +170,11 @@ function addContext(page: HistoryPage, hits: Candidate[], radius: number, fits: 
 export class CorpusCollector {
 	private readonly candidates: Candidate[] = [];
 	private readonly limit: number;
-	private readonly compiledQuery?: readonly RegExp[];
+	private readonly compiledQuery: readonly RegExp[];
 	private discarded = false;
 	constructor(private readonly scoped: HistorySelection) {
 		this.limit = Math.min(500, Math.max(1, scoped.limit ?? 20));
-		if (scoped.query !== undefined) this.compiledQuery = compileSearchQueries(scoped.query);
+		this.compiledQuery = scoped.query?.length ? compileSearchQueries(scoped.query) : [];
 	}
 
 	private admit(candidate: Candidate): void {
@@ -199,24 +199,23 @@ export class CorpusCollector {
 		this.candidates.splice(low, 0, candidate);
 	}
 
-	/** Admit an already selected strict overview event without selecting it a second time. */
-	addRepresentative(session: string, event: HistoryEvent | undefined): boolean {
+	/** Admit a session's overview representative (pre-selected or picked from a projection). */
+	addRepresentative(session: string, source: HistoryEvent | HistoryProjection | undefined): boolean {
+		const event = source && "windows" in source ? sessionRepresentative(source, this.scoped) : source;
 		if (!event) return false;
 		this.admit({ session: session || undefined, event });
 		return true;
 	}
 
-	/** Returns whether this session contributes an overview representative. */
-	add(session: string, projection: HistoryProjection): boolean {
-		if (!this.compiledQuery) return this.addRepresentative(session, sessionRepresentative(projection, this.scoped));
-		if (this.compiledQuery.length === 0) return false;
+	/** Admit every query match from one session; an empty query matches nothing. */
+	addMatches(session: string, projection: HistoryProjection): void {
+		if (this.compiledQuery.length === 0) return;
 		for (const hit of queryHits(projection, this.scoped, this.compiledQuery, session || undefined)) this.admit(hit);
-		return true;
 	}
 
 	page(fits: (page: HistoryPage) => boolean, maxChars: number, unvisited = false): HistoryPageResult {
 		const result = selectPrepared({ candidates: this.candidates, discarded: this.discarded || unvisited, forward: !!this.scoped.after }, this.scoped, fits, maxChars);
-		if (result.ok && this.compiledQuery && this.scoped.context) {
+		if (result.ok && this.compiledQuery.length > 0 && this.scoped.context) {
 			const count = result.data.items.length;
 			const hits = this.scoped.after ? this.candidates.slice(0, count) : this.candidates.slice(this.candidates.length - count);
 			addContext(result.data, hits, this.scoped.context, fits, maxChars);

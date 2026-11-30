@@ -197,9 +197,7 @@ export const historyList: Operation<typeof historyListParameters, TimelinePage |
 					const s = batch[i]!;
 					const item = loadedBatch[i];
 					if (!item) continue;
-					const added = item.projection !== undefined
-						? collector.add(sessionIdentity(s), item.projection)
-						: collector.addRepresentative(sessionIdentity(s), item.event);
+					const added = collector.addRepresentative(sessionIdentity(s), item.projection ?? item.event);
 					if (!added) continue;
 					qualifying++;
 					if (item.notice) notices.push(`session ${sessionIdentity(s)}: ${item.notice}`);
@@ -266,7 +264,7 @@ export const historySearch: Operation<typeof historySearchParameters, SearchPage
 		const collector = new CorpusCollector(scoped);
 		const notices: string[] = [];
 		let session: string | undefined;
-		if (params.session === undefined) collector.add("", await currentHistory(context));
+		if (params.session === undefined) collector.addMatches("", await currentHistory(context));
 		else {
 			const selector = parseSessionSelector(params.session);
 			if (!selector.ok) return selector;
@@ -275,7 +273,7 @@ export const historySearch: Operation<typeof historySearchParameters, SearchPage
 				const loaded = await loadNamedSession(context, selector.data);
 				if (!loaded.ok) return loaded;
 				session = loaded.data.session;
-				collector.add(session, loaded.data.projection);
+				collector.addMatches(session, loaded.data.projection);
 				if (loaded.data.notice) notices.push(loaded.data.notice);
 			} else {
 				if (!corpus) return failure("unknown_session", "Other sessions are unavailable here.");
@@ -295,7 +293,7 @@ export const historySearch: Operation<typeof historySearchParameters, SearchPage
 							}
 							const result = await loadHistorySession(session, query);
 							if (!result.ok || !result.data) continue;
-							collector.add(sessionIdentity(session), result.data.projection);
+							collector.addMatches(sessionIdentity(session), result.data.projection);
 							if (result.data.notice) noticesByIndex[index] = `session ${sessionIdentity(session)}: ${result.data.notice}`;
 						}
 					}));
