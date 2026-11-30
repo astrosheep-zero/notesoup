@@ -246,7 +246,6 @@ function searchSelection(params: Static<typeof historySearchParameters>): Outcom
 	const { since, until } = bounds.data;
 	try {
 		const query = searchQueries(params.query);
-		if (!query.length) return failure("invalid_query", "query must not be empty; use history_list to browse a timeline or list sessions.");
 		return success({ after: since === undefined ? undefined : { at: since }, before: until === undefined ? undefined : { at: until }, query, roles: params.roles, context: params.context, limit: params.limit });
 	} catch (error) {
 		if (error instanceof InvalidQueryError) return failure("invalid_query", error.message);
@@ -280,26 +279,28 @@ export const historySearch: Operation<typeof historySearchParameters, SearchPage
 				if (loaded.data.notice) notices.push(loaded.data.notice);
 			} else {
 				if (!corpus) return failure("unknown_session", "Other sessions are unavailable here.");
-				const sessions = (await corpus.sessions(selector.data.harness)).filter((session) => matchesSession(session, selector.data));
-				const hasTimeBounds = after !== undefined || before !== undefined;
-				const noticesByIndex = new Array<string | undefined>(sessions.length);
-				let next = 0;
-				const workers = Math.min(WILDCARD_CONCURRENCY, sessions.length);
-				await Promise.all(Array.from({ length: workers }, async () => {
-					while (next < sessions.length) {
-						const index = next++;
-						const session = sessions[index]!;
-						if (hasTimeBounds && session.peekSummary) {
-							const summary = await session.peekSummary();
-							if (summary && resolveSummaryForSelection(summary, scoped).kind === "empty") continue;
+				if (query && query.length > 0) {
+					const sessions = (await corpus.sessions(selector.data.harness)).filter((session) => matchesSession(session, selector.data));
+					const hasTimeBounds = after !== undefined || before !== undefined;
+					const noticesByIndex = new Array<string | undefined>(sessions.length);
+					let next = 0;
+					const workers = Math.min(WILDCARD_CONCURRENCY, sessions.length);
+					await Promise.all(Array.from({ length: workers }, async () => {
+						while (next < sessions.length) {
+							const index = next++;
+							const session = sessions[index]!;
+							if (hasTimeBounds && session.peekSummary) {
+								const summary = await session.peekSummary();
+								if (summary && resolveSummaryForSelection(summary, scoped).kind === "empty") continue;
+							}
+							const result = await loadHistorySession(session, query);
+							if (!result.ok || !result.data) continue;
+							collector.add(sessionIdentity(session), result.data.projection);
+							if (result.data.notice) noticesByIndex[index] = `session ${sessionIdentity(session)}: ${result.data.notice}`;
 						}
-						const result = await loadHistorySession(session, query);
-						if (!result.ok || !result.data) continue;
-						collector.add(sessionIdentity(session), result.data.projection);
-						if (result.data.notice) noticesByIndex[index] = `session ${sessionIdentity(session)}: ${result.data.notice}`;
-					}
-				}));
-				for (const entry of noticesByIndex) if (entry) notices.push(entry);
+					}));
+					for (const entry of noticesByIndex) if (entry) notices.push(entry);
+				}
 			}
 		}
 		const decorate = (page: HistoryPage): SearchPage => ({ ...page, ...(session === undefined ? {} : { session }), ...(notices.length ? { notice: notices.join("") } : {}) });

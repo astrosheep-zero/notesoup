@@ -23,7 +23,7 @@ history_search({ session: "*", query: ["deployment", "rollback"], limit: 20 })
 history_search({ session: "codex:*", query: "migration", roles: ["tool"], since: "2026-10-01", context: 1 })
 ```
 
-- `query` is required and non-empty, matching literal text case-insensitively; a list matches any of its non-empty terms. All roles are searched by default, including tool arguments and output. `context: N` adds up to N neighboring visible events on either side of a hit, even outside the hit's filters. Neighbors are marked `search context`, and don't count toward `limit`.
+- `query` is required, matching literal text case-insensitively; a list matches any of its non-empty terms, and an empty query returns no matches. All roles are searched by default, including tool arguments and output. `context: N` adds up to N neighboring visible events on either side of a hit, even outside the hit's filters. Neighbors are marked `search context`, and don't count toward `limit`.
 - `since` and `until` are exclusive ISO 8601 times (local time without an offset). Untimed events are excluded by time bounds. `limit` counts from the newest end, or oldest end with `since`; default 20. Results are grouped by session, with seqs ascending inside each group. If more results are available, narrow by time, role, query or session pattern.
 - Both `history_list` and `history_search` accept wildcard session patterns: `*` covers all available sessions, `pi:*` restricts to Pi, and `claude:prefix*` narrows the ID. All characters except `*` are literal.
 

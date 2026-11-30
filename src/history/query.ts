@@ -174,7 +174,7 @@ export class CorpusCollector {
 	private discarded = false;
 	constructor(private readonly scoped: HistorySelection) {
 		this.limit = Math.min(500, Math.max(1, scoped.limit ?? 20));
-		if (scoped.query?.length) this.compiledQuery = compileSearchQueries(scoped.query);
+		if (scoped.query !== undefined) this.compiledQuery = compileSearchQueries(scoped.query);
 	}
 
 	private admit(candidate: Candidate): void {
@@ -209,6 +209,7 @@ export class CorpusCollector {
 	/** Returns whether this session contributes an overview representative. */
 	add(session: string, projection: HistoryProjection): boolean {
 		if (!this.compiledQuery) return this.addRepresentative(session, sessionRepresentative(projection, this.scoped));
+		if (this.compiledQuery.length === 0) return false;
 		for (const hit of queryHits(projection, this.scoped, this.compiledQuery, session || undefined)) this.admit(hit);
 		return true;
 	}

@@ -168,7 +168,7 @@ test("bounds and wildcard refusals precede discovery, and read accepts no wildca
 	refusal(await historyList.execute({ session: "pi:*", since: "3" }, ctx), "invalid_bounds");
 	refusal(await historyRead.execute({ session: "*", seq: 1 }, ctx), "invalid_session");
 	refusal(await historySearch.execute({ session: "*", query: "needle", since: "3" }, ctx), "invalid_bounds");
-	refusal(await historySearch.execute({ session: "*", query: "" }, ctx), "invalid_query");
+	assert.deepEqual(data(await historySearch.execute({ session: "*", query: "" }, ctx)), { items: [], has_older: false, has_newer: false });
 });
 
 test("native filesystem discovery decodes three harnesses, compressed Codex, and keeps source bytes/mtime unchanged", async (t) => {
@@ -245,7 +245,7 @@ test("bounded wildcard search scans every session and orders untimed and tied ma
 	assert.deepEqual(seen, ["z", "a", "m"]);
 });
 
-test("wildcard history_list browses recent sessions, keeps canonical IDs, and history_search refuses empty queries", async (t) => {
+test("wildcard history_list browses recent sessions, keeps canonical IDs, and history_search returns empty for empty queries", async (t) => {
 	const { ctx } = await fixture(t);
 	const result = await historyList.execute({ session: "*" }, ctx);
 	const page = data(result);
@@ -255,7 +255,7 @@ test("wildcard history_list browses recent sessions, keeps canonical IDs, and hi
 	assert.equal(page.has_older, false);
 	assert.equal(page.has_newer, false);
 	for (const query of ["", [], ["", ""]]) {
-		refusal(await historySearch.execute({ session: "*", query }, ctx), "invalid_query");
+		assert.deepEqual(data(await historySearch.execute({ session: "*", query }, ctx)), { items: [], has_older: false, has_newer: false });
 	}
 	const harness = data(await historyList.execute({ session: "claude:*" }, ctx));
 	assert.deepEqual(harness.items.map((item) => item.session), ["claude:claude-one"]);

@@ -701,7 +701,7 @@ test("compaction summary becomes context and is folded in the default list", asy
 	assert.deepEqual(contextItems.items.map((item) => [item.role, item.content]), [["context", "summary needle"]]);
 });
 
-test("a query covers every role, carries match offsets and refuses empty queries", async () => {
+test("a query covers every role, carries match offsets and returns empty for empty queries", async () => {
 	const session = manager();
 	const captured = makeExtension(session);
 	const ctx = context(session);
@@ -718,9 +718,7 @@ test("a query covers every role, carries match offsets and refuses empty queries
 	assert.deepEqual((await searchData(session, { query: "absent" })).items, []);
 	assert.notEqual(rendered(absent).trim(), "", "an empty page says so instead of rendering nothing");
 	for (const query of ["", [], ["", ""]]) {
-		const empty = await historySearch.execute({ query, context: 1 }, historyFromSession({ sessionManager: session }));
-		assert.equal(empty.ok, false);
-		if (!empty.ok) assert.equal(empty.error.code, "invalid_query");
+		assert.deepEqual(await searchData(session, { query, context: 1 }), { items: [], has_older: false, has_newer: false });
 	}
 	assert.deepEqual((await searchData(session, { query: ["", "needle"] })), all, "empty entries do not turn OR into match-all");
 });

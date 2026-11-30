@@ -80,7 +80,7 @@ A result fits within 32 KiB of UTF-8, including the headers, notices and continu
 you see. For `notes_read`, the structured result must also fit within 32 KiB when encoded as
 JSON.
 
-Queries are literal and case-insensitive; a list matches any entry, ignoring empty entries. In `notes_list`, an empty or omitted query browses; in `history_search`, `query` must contain at least one non-empty term.
+Queries are literal and case-insensitive; a list matches any entry, ignoring empty entries. In `notes_list`, an empty or omitted query browses; in `history_search`, `query` is required and an empty query returns no matches.
 
 A read that cannot deliver a single advancing character refuses with `output_too_large` rather
 than returning an empty window. A concurrent change to the source can invalidate a previously
@@ -97,7 +97,7 @@ refer to the same slice.
 ### History
 
 - `history_list` browses a single timeline in ascending seq order, or lists one representative event per session when given a wildcard `session` (e.g. `*` or `pi:*`). For a single timeline, `after` and `before` are exclusive integer seqs (with `after: 0` starting at the beginning), optional `since` / `until` filter by ISO 8601 time, and without `roles`, tool/context runs fold and don't count against `limit` (use `→ expand` to see them). Follow `→ older` or `→ newer` to keep paging with the same options. For wildcard sessions, `after` / `before` are refused; use `since` / `until` and `roles`.
-- `history_search` finds literal, case-insensitive text (`query` required and non-empty; a list means any match), including tool arguments and output. Search one session or a wildcard such as `*`. Use exclusive ISO 8601 `since` / `until` bounds (local time without an offset); without `since` take the newest matches. `context: N` adds visible neighbors on either side of a hit, even outside its filters, without consuming `limit`. If more results exist, narrow the time range, query, roles or session pattern.
+- `history_search` finds literal, case-insensitive text (`query` required; a list means any match, and an empty query returns no matches), including tool arguments and output. Search one session or a wildcard such as `*`. Use exclusive ISO 8601 `since` / `until` bounds (local time without an offset); without `since` take the newest matches. `context: N` adds visible neighbors on either side of a hit, even outside its filters, without consuming `limit`. If more results exist, narrow the time range, query, roles or session pattern.
 - `history_read` opens one event using `seq`, the session shown above it if any, and the header's `offset_chars` if shown. Follow `offset_chars` to continue a long read. Concatenate text slices without headers or footers before parsing any recorded arguments.
 
 Both list and search default to 20 events or hits/sessions, with a 32 KiB UTF-8 text limit including session headings, notices and footers. Limit previews with `max_chars_per_item`; if a page cannot fit, narrow your request or read a single event.
