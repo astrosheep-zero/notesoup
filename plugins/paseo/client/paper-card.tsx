@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { View } from "react-native";
+import { cardSpacing, hairlineWidth } from "@astrosheep/paseo-ui/theme";
 import type { PaperPalette } from "./paper-palette.ts";
 
 function Tape({ paper }: { paper: PaperPalette }) {
@@ -22,12 +23,12 @@ export function PaperCard({ paper, compact, crumpled = false, children }: {
     <View style={{ paddingTop: 7 }}>
       <Tape paper={paper} />
       <View style={{
-        paddingVertical: compact ? 8 : 9,
-        paddingHorizontal: 12,
-        gap: 6,
+        paddingVertical: compact ? cardSpacing.compactPaddingVertical : cardSpacing.paddingVertical,
+        paddingHorizontal: cardSpacing.paddingHorizontal,
+        gap: cardSpacing.gap,
         minWidth: 0,
         borderRadius: 4,
-        borderWidth: StyleSheet.hairlineWidth,
+        borderWidth: hairlineWidth,
         borderColor: paper.edge,
         backgroundColor: crumpled ? paper.crumpled : paper.background,
         position: "relative",

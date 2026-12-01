@@ -3,7 +3,7 @@ import { Modal } from "@getpaseo/plugin/client/react-native";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { BrainEmpty } from "../shared/brain-empty.ts";
-import { typography } from "./typography.ts";
+import { typography } from "@astrosheep/paseo-ui/theme";
 
 function label(data: BrainEmpty): string {
   if (data.status === "running") return "✂ emptying brain …";
@@ -25,10 +25,10 @@ function CutLine({ color }: { color: string }) {
   );
 }
 
-export function BrainEmptyDivider({ item, theme }: PluginTimelineItemProps<BrainEmpty>) {
+export function BrainEmptyDivider({ item, layout, theme }: PluginTimelineItemProps<BrainEmpty>) {
   const [lastWordOpen, setLastWordOpen] = useState(false);
   const data = item.data;
-  const type = typography(theme);
+  const type = typography(theme, layout.platform);
   const refused = data.error !== undefined || data.status === "failed";
   const color = refused ? theme.colors.statusDanger : theme.colors.foregroundMuted;
   const hasLastWord = data.outcome === "rollover_requested" && data.lastWord !== undefined;

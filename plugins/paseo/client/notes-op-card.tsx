@@ -6,7 +6,7 @@ import { COLLAPSED_PREVIEW_MAX_CHARS, outputPreview, type NotesOp } from "../sha
 import { NoteInline, NoteMarkdown } from "./markdown.tsx";
 import { PaperCard } from "./paper-card.tsx";
 import { paperPalette, type PaperPalette } from "./paper-palette.ts";
-import { typography, type Typography } from "./typography.ts";
+import { hairlineWidth, hitSlop, typography, type Typography } from "@astrosheep/paseo-ui/theme";
 
 const OP_LABEL: Record<NotesOp["op"], string> = { read: "read", write: "wrote", update: "edited" };
 const OP_LABEL_RUNNING: Record<NotesOp["op"], string> = { read: "reading", write: "writing", update: "editing" };
@@ -34,7 +34,7 @@ function DiffBody({ diff, paper, style }: { diff: string; paper: PaperPalette; s
 export function NotesOpCard({ item, layout, theme }: PluginTimelineItemProps<NotesOp>) {
   const [expanded, setExpanded] = useState(false);
   const paper = paperPalette(theme);
-  const type = useMemo(() => typography(theme), [theme]);
+  const type = useMemo(() => typography(theme, layout.platform), [theme, layout.platform]);
   const data = item.data;
   const title = data.status === "running" ? OP_LABEL_RUNNING[data.op] : OP_LABEL[data.op];
   const hasBody = Boolean(data.text || data.preview || data.diff);
@@ -48,17 +48,20 @@ export function NotesOpCard({ item, layout, theme }: PluginTimelineItemProps<Not
         accessibilityRole="button"
         accessibilityLabel={`${expanded ? "收起" : "展开"} ${data.address}`}
         aria-expanded={expanded}
+        hitSlop={hasBody ? hitSlop : undefined}
         onPress={hasBody ? () => setExpanded(value => !value) : undefined}
         disabled={!hasBody}
         style={({ pressed }) => ({ gap: 4, opacity: pressed && hasBody ? 0.7 : 1 })}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text style={{ ...type.sm, color: paper.inkMuted }}>
-            {data.crumpled ? "crumpled" : title}{data.status === "running" ? " …" : ""}
-          </Text>
-          <Text numberOfLines={1} style={{ ...type.base, color: data.crumpled ? paper.inkMuted : paper.ink, flex: 1, textDecorationLine: data.crumpled ? "line-through" : "none" }}>
-            {data.address}
-          </Text>
+          <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, flex: 1, minWidth: 0 }}>
+            <Text style={{ ...type.sm, color: paper.inkMuted, flexShrink: 0 }}>
+              {data.crumpled ? "crumpled" : title}{data.status === "running" ? " …" : ""}
+            </Text>
+            <Text numberOfLines={1} style={{ ...type.base, color: data.crumpled ? paper.inkMuted : paper.ink, flex: 1, minWidth: 0, textDecorationLine: data.crumpled ? "line-through" : "none" }}>
+              {data.address}
+            </Text>
+          </View>
           {hasBody && <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={12} color={paper.inkMuted} />}
         </View>
         {peek !== undefined && (
@@ -73,7 +76,7 @@ export function NotesOpCard({ item, layout, theme }: PluginTimelineItemProps<Not
         {data.error !== undefined && <Text selectable style={{ ...type.sm, color: paper.removed }}>{data.error}</Text>}
       </Pressable>
       {expanded && hasBody && (
-        <ScrollView style={{ maxHeight: layout.compact ? 280 : 400, marginTop: 2, borderTopWidth: 1, borderTopColor: paper.edge }} contentContainerStyle={{ gap: 5, paddingTop: 8 }} nestedScrollEnabled>
+        <ScrollView style={{ maxHeight: layout.compact ? 280 : 400, marginTop: 2, borderTopWidth: hairlineWidth, borderTopColor: paper.edge }} contentContainerStyle={{ gap: 5, paddingTop: 8 }} nestedScrollEnabled>
           {data.text !== undefined && <NoteMarkdown text={outputPreview(data.text)} paper={paper} type={type} />}
           {data.preview !== undefined && <NoteMarkdown text={outputPreview(data.preview)} paper={paper} type={type} />}
           {data.diff !== undefined && <DiffBody diff={outputPreview(data.diff)} paper={paper} style={type.code} />}

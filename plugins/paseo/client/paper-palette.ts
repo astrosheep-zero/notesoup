@@ -1,4 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import { isDarkTheme } from "@astrosheep/paseo-ui/theme";
 
 const LIGHT_PAPER = {
   background: "#faf7f0",
@@ -27,15 +28,7 @@ const DARK_PAPER: PaperPalette = {
   tapeEdge: "rgba(218, 195, 134, 0.16)",
 };
 
-/** Paseo theme colors are hex (#RGB, #RRGGBB or #RRGGBBAA). */
-function brightness(hex: string): number {
-  const rgb = hex.length === 4 ? hex.slice(1).replace(/./g, digit => digit + digit) : hex.slice(1, 7);
-  return 0.299 * parseInt(rgb.slice(0, 2), 16)
-    + 0.587 * parseInt(rgb.slice(2, 4), 16)
-    + 0.114 * parseInt(rgb.slice(4, 6), 16);
-}
-
 export function paperPalette(theme: PluginTheme): PaperPalette {
   // The SDK exposes colors, not appearance. Use the host theme, never the OS color scheme.
-  return brightness(theme.colors.foreground) > brightness(theme.colors.surface0) ? DARK_PAPER : LIGHT_PAPER;
+  return isDarkTheme(theme) ? DARK_PAPER : LIGHT_PAPER;
 }
