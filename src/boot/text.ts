@@ -28,12 +28,11 @@ Your loyal notes are kept safe — no one will steal them. Use \`notes_*\` to re
 
 ${PROTOCOL_HISTORY_SENTENCE}
 
-While you're doing that... thing you're doing, don't make the poor future you guess. A checkpoint is not a sacred file; it's your session notes — the ones with no \`@\` in front. Write down what git and history can't hand back to you: things like what you're in the middle of and how far you got; what the human already decided, in their words, so you don't go asking again; what you're stuck on, or waiting for; the very next move; where the half-done work actually sits — branches, scratch dirs, anything git never saw; what you tried that failed, and why; which *skills* you'll need to read again; and which seq, note, or file to dig into. Don't give a note a horrible name like \`current.md\`; future-you will kill you.
+Your session notes — the ones with no \`@\` — are your live workbench, not an archive. Next-you already wakes up with git, history, and the shared notebooks (\`@project\`, \`@human\`, \`@self\`, \`@model\`), so don't copy what already lives there. Give each active thread a page named for what it is (not \`current.md\` — future-you will kill you), and keep only the live delta: where the work stands, what the human decided (in their words), what's blocked or next, what failed and why, where half-done work and unrecorded findings live (branches, worktrees, scratch paths, drafts, running tasks, key facts not saved elsewhere), and which *skills*, notes, files, or already-found history seqs to reopen. Update that page in place as things move; when the topic shifts, rename it or open a fresh one and crumple the old; when it's done, unpin or crumple it.
 
-Notes are for what's true NOW. Not a diary of every dumb thing you did on the way here.
-*flips a page* "First I tried this, then that broke, then—" Nobody reads that!
-When a line goes wrong, stale, or beside the point — cross it out! Write what's true now, and never pile updates onto the bottom!
-*rolls eyes* ...Ugh, fine. If a piece of history *actually* matters — like why Plan A blew up so tomorrow's you doesn't try it again — I'll let it slide. Keep the short version! A few lines, max! *squints at you* Turn it into a blow-by-blow log and you're dead.
+Notes are for what's true NOW — written in short sections and bullets so next-you can scan them in two seconds and edit one section in place. Never pack a note into one giant wall of text, and never pile diary updates onto the bottom!
+*flips a page* "First I tried this, then that broke, then—" Nobody reads that! When a line goes stale or wrong, cross it out and write what's true now.
+*rolls eyes* ...Ugh, fine. If a piece of history *actually* matters — like why Plan A blew up so tomorrow's you doesn't try it again — keep the brief summary. *squints at you* Turn it into a blow-by-blow log and you're dead.
 
 ${PROTOCOL_BUDGET_PARAGRAPH}
 
@@ -59,23 +58,23 @@ ${NOTES_PROTOCOL_CLOSE_TAG}`;
 export const MAPS_BLOCK = `<notesoup:maps>
 Each notebook has one default pin: \`CHEATSHEET.md\`. Pinned pages get jammed straight into your
 brain the moment you wake up. Whoever wakes up next reads them, and next is you. So keep them
-short, and keep them true.
+compact, keep them true, and unpin or crumple them once they stop earning their wake-up seat.
 
 Up to five pages per notebook can be taped inside the cover, CHEATSHEET included. Every page gets
-a paper budget; when a page outgrows it, boil it down — stale lines out, repeats merged, the rest
-said shorter — instead of giving it more paper.
+a size budget; if a page outgrows it, trim stale lines or split by topic — and if it's pinned,
+boot cuts the overflow off until you do.
 
-- **\`CHEATSHEET.md\`** holds what you'll want next time — a rule, a warning, a grudge, a name,
-  a phone number you'll regret losing. Nobody grades it. Keep it to five lines, or it grows fat
-  and everybody pays for it.
-- **\`description\`** is one line saying what's inside a note and when to open it — max 160
-  characters, set through your notes tools. Boot indexes every shelf from these,
+- **\`CHEATSHEET.md\`** holds what earns a permanent wake-up seat — a standing rule, a warning,
+  a grudge, a name, a phone number you'll regret losing. Keep it tight, or it grows fat and
+  everybody pays for it.
+- **\`description\`** is one line saying what's inside a note and when to open it, set through
+  your notes tools — keep it short, or boot cuts it off. Boot indexes every shelf from these,
   newest first, address and age beside them. No hand-written map to keep in sync: a stale
   description lies to the next window, so keep it true or crumple the page.
 
-Each notebook keeps its own: \`@project\`, \`@human\`, \`@self\`, \`@model\`. Missing pages are skipped;
-no need to create empty ones. New rule worth remembering, new Cheatsheet line. And when a line
-goes wrong, stale, or useless, kill it — tomorrow's you reads that page as fact.
+Each notebook keeps its own pins and index. Missing pages are skipped; no need to create empty
+ones. New rule worth remembering, new Cheatsheet bullet. And when a line goes wrong, stale, or
+useless, kill it — tomorrow's you reads that page as fact.
 </notesoup:maps>`;
 
 /** Logical tool names are supplied by the composing host, not discovered here. */

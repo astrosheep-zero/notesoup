@@ -3,7 +3,7 @@ import { Errors } from "typebox/value";
 import { HistoryRoleSchema } from "../history/history.js";
 export { stringEnum } from "../history/history.js";
 
-export const historyRoles = (foldsWithoutRoles = false) => Type.Optional(Type.Array(HistoryRoleSchema, { minItems: 1, description: "Include only these roles: user, assistant, tool, context." + (foldsWithoutRoles ? " Omit roles to fold tool and context runs." : "") }));
+export const historyRoles = (foldsWithoutRoles = false) => Type.Optional(Type.Array(HistoryRoleSchema, { minItems: 1, description: "Filter by event role." + (foldsWithoutRoles ? " Omit to fold tool and context runs." : "") }));
 
 /** First parameter violation; skip false subschemas so additionalProperties can name the field. */
 export function paramProblem(schema: TSchema, params: unknown): string {

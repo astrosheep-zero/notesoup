@@ -34,9 +34,6 @@ const TIMESTAMP_KEYS = ["createdAt", "updatedAt", "lastAccessed"] as const;
 /** Emission order, exactly the Design's key list. */
 const KNOWN_KEYS = ["pinned", "budget", "readonly", "description", "origin", "crumpledAt", "createdAt", "updatedAt", "lastAccessed", "accessCount", "sourceWindow", "supersedes", "recurrenceCount", "recurrenceWindows"] as const;
 
-/** A note description is one line; longer is not a description, it is prose in the wrong place. */
-export const MAX_DESCRIPTION_CHARS = 160;
-
 /** Collapse any whitespace run to one space and trim; an empty result is no description. */
 export function collapseDescription(value: string): string | undefined {
 	const collapsed = value.replace(/\s+/g, " ").trim();

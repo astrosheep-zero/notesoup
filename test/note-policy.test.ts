@@ -42,8 +42,8 @@ test("frontmatter policy round-trips without materializing defaults; arbitrary e
 	await notes.write("MAP", "index");
 	const defaults = (await notes.read("MAP"))!.meta;
 	assert.equal(defaults.pinned, undefined);
-	assert.deepEqual(effectiveNotePolicy(defaults, "MAP.md"), { pinned: false, budget: 4096, readonly: false });
-	assert.deepEqual(effectiveNotePolicy(defaults, "CHEATSHEET.md"), { pinned: true, budget: 2048, readonly: false });
+	assert.deepEqual(effectiveNotePolicy(defaults, "MAP.md"), { pinned: false, budget: 8192, readonly: false });
+	assert.deepEqual(effectiveNotePolicy(defaults, "CHEATSHEET.md"), { pinned: true, budget: 4096, readonly: false });
 	assert.equal(effectiveNotePolicy(defaults, "nested/MAP.md").pinned, false);
 	writeFileSync(file("MAP.md"), readFileSync(file("MAP.md"), "utf8").replace("\n---\n\n", "\npinned: false\nbudget: 3000\nreadonly: true\ncustom: {\"nested\":[1,\"two\"]}\n---\n\n"));
 	const meta = (await notes.read("MAP"))!.meta;
@@ -57,15 +57,15 @@ test("frontmatter policy round-trips without materializing defaults; arbitrary e
 	assert.equal(persisted.body, "new index");
 });
 
-test("default budgets distinguish root index pages from ordinary notes, independently of pinning", async t => {
+test("default budgets distinguish root CHEATSHEET from ordinary notes, independently of pinning", async t => {
 	const { context, notes } = fixture(t);
 	for (const [address, budget, pinned] of [
-		["MAP", 4096, undefined],
-		["CHEATSHEET", 2048, undefined],
-		["ordinary", 4096, undefined],
-		["custom-pin", 4096, true],
-		["nested/MAP", 4096, undefined],
-		["nested/CHEATSHEET", 4096, undefined],
+		["MAP", 8192, undefined],
+		["CHEATSHEET", 4096, undefined],
+		["ordinary", 8192, undefined],
+		["custom-pin", 8192, true],
+		["nested/MAP", 8192, undefined],
+		["nested/CHEATSHEET", 8192, undefined],
 	] as const) {
 		const written = data(await notesWrite.execute({ address, content: "body", pinned }, context));
 		assert.equal(written.budget, budget, address);
@@ -76,51 +76,52 @@ test("default budgets distinguish root index pages from ordinary notes, independ
 	assert.equal(data(await notesRead.execute({ address: "ordinary" }, context)).metadata.budget, 1234);
 });
 
-test("tools set policy, validate values, and visibly report effective policy and code-point warnings", async t => {
+test("tools reject budget overrides, enforce UTF-8 byte warnings, and wrap warnings in <notesoup:warning>", async t => {
 	const { context, notes, file } = fixture(t);
 	for (const tool of [notesWrite, notesUpdate]) {
 		const required = tool === notesWrite ? { address: "x", content: "body" } : { address: "x" };
-		assert.equal(Check(tool.parameters, { ...required, pinned: false, budget: 2, readonly: true }), true);
-		for (const invalid of [{ pinned: "false" }, { readonly: 1 }, { budget: 0 }, { budget: 1.5 }, { budget: Number.MAX_SAFE_INTEGER + 1 }]) {
+		assert.equal(Check(tool.parameters, { ...required, pinned: false, readonly: true }), true);
+		for (const invalid of [{ pinned: "false" }, { readonly: 1 }, { budget: 100 }, { budget: 0 }]) {
 			assert.equal(Check(tool.parameters, { ...required, ...invalid }), false);
 		}
 	}
-	const written = await notesWrite.execute({ address: "custom", content: "😀".repeat(2), budget: 2, pinned: true, readonly: true }, context);
+	// Frontmatter / store budget override still works: 2 astral chars = 8 UTF-8 bytes.
+	await notes.write("custom", "😀".repeat(2), { budget: 8, pinned: true, readonly: true });
+	const written = await notesWrite.execute({ address: "custom", content: "😀".repeat(2), pinned: true, readonly: false }, context);
 	assert.equal("outputSchema" in notesWrite, false);
-	assert.deepEqual(data(written).warnings, [], "2 astral characters are within budget");
-	assert.equal(data(written).budget, 2);
-	assert.match(notesWrite.render(written), /^created custom\.md \| pinned \| budget 2 \| readonly$/);
-	const updated = await notesUpdate.execute({ address: "custom", readonly: false, edits: [{ oldText: "😀".repeat(2), newText: "😀".repeat(3) }] }, context);
+	assert.deepEqual(data(written).warnings, [], "8 UTF-8 bytes fit within budget 8");
+	assert.equal(data(written).budget, 8);
+	assert.match(notesWrite.render(written), /^overwrote custom\.md \| pinned \| budget 8$/);
+	const updated = await notesUpdate.execute({ address: "custom", edits: [{ oldText: "😀".repeat(2), newText: "😀".repeat(3) }] }, context);
 	assert.equal("outputSchema" in notesUpdate, false);
 	assert.equal(data(updated).warnings.length, 1);
-	assert.match(notesUpdate.render(updated), /3 Unicode code points, over budget 2 — boil it down\./);
+	assert.match(notesUpdate.render(updated), /<notesoup:warning>note body is 12 bytes \(budget 8\); boot truncates it to budget — trim, split, or unpin\.<\/notesoup:warning>/);
 	assert.equal((await notes.read("custom"))!.body, "😀".repeat(3), "over budget saves the entire body");
 
 	const read = await notesRead.execute({ address: "custom", max_chars: 10 }, context);
 	assert.equal(Check(notesRead.outputSchema, wireResult(read)), true);
-	assert.deepEqual({ pinned: data(read).metadata.pinned, budget: data(read).metadata.budget, readonly: data(read).metadata.readonly }, { pinned: true, budget: 2, readonly: false });
-	assert.match(notesRead.render(read), /pinned true \| budget 2 \| readonly false/);
-	assert.match(notesRead.render(read), /Warning: note body is 3/);
+	assert.deepEqual({ pinned: data(read).metadata.pinned, budget: data(read).metadata.budget, readonly: data(read).metadata.readonly }, { pinned: true, budget: 8, readonly: false });
+	assert.match(notesRead.render(read), /pinned true \| budget 8 \| readonly false/);
+	assert.match(notesRead.render(read), /<notesoup:warning>note body is 12 bytes \(budget 8\)/);
 	const list = await notesList.execute({}, context);
 	assert.equal("outputSchema" in notesList, false);
 	assert.equal(data(list).files[0]!.pinned, true);
-	assert.match(notesList.render(list), /custom\.md \| pinned \| budget 2 \| updated/);
+	assert.match(notesList.render(list), /custom\.md \| pinned \| budget 8 \| updated/);
 	assert.doesNotMatch(notesList.render(list), /readonly false/);
-	assert.match(notesList.render(list), /Warning: note body is 3/);
+	assert.match(notesList.render(list), /<notesoup:warning>note body is 12 bytes \(budget 8\)/);
 	const search = await notesList.execute({ query: "😀", max_matches_per_note: 1 }, context);
-	assert.equal(data(search).files[0]!.budget, 2);
-	assert.match(notesList.render(search), /custom\.md \| pinned \| budget 2 \| updated/);
+	assert.equal(data(search).files[0]!.budget, 8);
+	assert.match(notesList.render(search), /custom\.md \| pinned \| budget 8 \| updated/);
 	assert.doesNotMatch(notesList.render(search), /readonly false/);
-	assert.match(notesList.render(search), /Warning: note body is 3/);
-	const overflow = await notesWrite.execute({ address: "overflow", content: "😀".repeat(3), budget: 2 }, context);
-	for (const warnings of [data(overflow).warnings, data(read).warnings]) {
-		assert.ok(warnings.length > 0);
-		assert.ok(warnings.every(warning => warning.endsWith("— boil it down.")));
-	}
+	assert.match(notesList.render(search), /<notesoup:warning>note body is 12 bytes \(budget 8\)/);
 
-	const larger = await notesUpdate.execute({ address: "custom", budget: 4, pinned: false }, context);
-	assert.deepEqual(data(larger).warnings, []);
-	assert.equal(data(larger).change_kind, "metadata");
+	await notes.write("unpinned-over", "x".repeat(8193));
+	const overflow = await notesRead.execute({ address: "unpinned-over" }, context);
+	assert.match(notesRead.render(overflow), /<notesoup:warning>note body is 8193 bytes \(budget 8192\); trim or split it\.<\/notesoup:warning>/);
+
+	const larger = await notes.update("custom", undefined, { budget: 16, pinned: false });
+	assert.deepEqual(larger.warnings, []);
+	assert.equal(larger.change.kind, "metadata");
 	const before = readFileSync(file("custom.md"), "utf8");
 	// Runtime JavaScript callers bypass schemas; the real store still validates before saving.
 	for (const invalid of [{ pinned: "false" }, { budget: null }, { readonly: "yes" }]) {
@@ -128,7 +129,7 @@ test("tools set policy, validate values, and visibly report effective policy and
 		await assert.rejects(() => notes.update("custom", undefined, invalid), refused("invalid_policy"));
 		assert.equal(readFileSync(file("custom.md"), "utf8"), before);
 	}
-	writeFileSync(file("custom.md"), before.replace("budget: 4", "budget: -1"));
+	writeFileSync(file("custom.md"), before.replace("budget: 16", "budget: -1"));
 	const badFrontmatter = await notesRead.execute({ address: "custom" }, context);
 	assert.equal(badFrontmatter.ok, false);
 	if (!badFrontmatter.ok) assert.equal(badFrontmatter.error.code, "invalid_policy");
@@ -221,7 +222,7 @@ test("moves resolve absent policy at the new path, preserving explicit false/tru
 	const { notes, file } = fixture(t);
 	await notes.write("CHEATSHEET", "default");
 	await notes.rename("CHEATSHEET", "ordinary");
-	assert.deepEqual(effectiveNotePolicy((await notes.read("ordinary"))!.meta, "ordinary.md"), { pinned: false, budget: 4096, readonly: false });
+	assert.deepEqual(effectiveNotePolicy((await notes.read("ordinary"))!.meta, "ordinary.md"), { pinned: false, budget: 8192, readonly: false });
 	await notes.rename("ordinary", "CHEATSHEET");
 	assert.equal(effectiveNotePolicy((await notes.read("CHEATSHEET"))!.meta, "CHEATSHEET.md").pinned, true);
 	assert.equal(parseNote(readFileSync(file("CHEATSHEET.md"), "utf8")).meta.pinned, undefined);
@@ -237,33 +238,38 @@ test("moves resolve absent policy at the new path, preserving explicit false/tru
 	assert.equal(effectiveNotePolicy((await notes.read("CHEATSHEET"))!.meta, "CHEATSHEET.md").pinned, false);
 });
 
-test("boot uses metadata pins, full bodies, explicit false and visible legacy over-cap omissions", async t => {
-	const { identity, notes, file } = fixture(t);
+test("boot uses metadata pins, truncates over-budget pins at byte budget with outside warning, and names legacy over-cap omissions", async t => {
+	const { identity, notes, file, context } = fixture(t);
 	const body = "# Default rules\n\n- first rule\n  - nested rule\n\n```ts\n  const value = 1;\n```";
 	await notes.write("CHEATSHEET", body);
 	await notes.write("MAP", "# Unpinned map\nMAP_NOT_INJECTED", { pinned: false });
-	await notes.write("custom", "😀".repeat(5) + "TAIL_IS_HERE", { pinned: true, budget: 4 });
+	// 5 emojis (20 bytes) + 12 ASCII chars = 32 bytes; budget 10 bytes fits 2 emojis (8 bytes, 2 chars).
+	await notes.write("custom", "😀".repeat(5) + "TAIL_IS_HERE", { pinned: true, budget: 10 });
 	await notes.write("nested/MAP", "# Nested map\nNESTED_NOT_INJECTED");
 	await notes.write("roomy", "R".repeat(3000), { pinned: true, budget: 3000 });
 	let rendered = await boot(identity);
 	const pinned = `── CHEATSHEET.md ──\n\n${body}\n\n── end of note ──`;
 	assert.ok(rendered.includes(pinned), "the pinned note retains its exact Markdown indentation");
 	assert.ok(rendered.indexOf(pinned) < rendered.indexOf("── custom.md ──"));
-	assert.ok(rendered.includes("😀".repeat(5) + "TAIL_IS_HERE"));
-	assert.match(rendered, /Warning: note body is 17 Unicode code points, over budget 4/);
+	const customWarning = "<notesoup:warning>note body is 32 bytes (budget 10); boot truncates it to budget — trim, split, or unpin.</notesoup:warning>";
+	const customBlock = `${customWarning}\n── custom.md ──\n\n${"😀".repeat(2)}\n\n[truncated at 2/17; offset_chars=2]\n\n── end of note ──`;
+	assert.ok(rendered.includes(customBlock), "warning sits outside the note frame and body truncates cleanly on a code-point boundary");
+	assert.equal(rendered.includes("TAIL_IS_HERE"), false, "overflow tail is truncated in boot");
+	const resumed = data(await notesRead.execute({ address: "custom", offset_chars: 2 }, context));
+	assert.equal(resumed.text, "😀".repeat(3) + "TAIL_IS_HERE", "offset_chars resumes cleanly from the exact truncated code point");
 	assert.ok(rendered.includes("R".repeat(3000)));
 	assert.equal(rendered.includes("MAP_NOT_INJECTED"), false);
 	assert.equal(rendered.includes("NESTED_NOT_INJECTED"), false);
 	assert.match(rendered, /MAP.md ·/); // explicit false gets a normal recent seat
 
 	await notes.write("a", "body a", { pinned: true });
-	await notes.write("b", "body b", { pinned: true });
+	await notes.write("b", "😀", { pinned: true, budget: 2 }); // first char exceeds budget
 	await notes.write("z", "OMITTED_PIN_BODY");
 	writeFileSync(file("z.md"), readFileSync(file("z.md"), "utf8").replace("\n---\n\n", "\npinned: true\n---\n\n"));
 	rendered = await boot(identity);
-	assert.match(rendered, /Warning: only 5 pinned notes per notebook are injected; omitted pins: z.md/);
+	assert.ok(rendered.includes("── b.md ──\n\n[truncated at 0/1; offset_chars=0]\n\n── end of note ──"), "zero-char cut emits clean marker without leading blank lines");
+	assert.match(rendered, /<notesoup:warning>only 5 pinned notes per notebook are injected; omitted pins: z.md/);
 	assert.equal(rendered.includes("OMITTED_PIN_BODY"), false);
-	assert.ok(rendered.includes("TAIL_IS_HERE"));
 });
 
 test("MAP.md is an ordinary note by default while CHEATSHEET.md stays the one default pin", async t => {
@@ -272,17 +278,17 @@ test("MAP.md is an ordinary note by default while CHEATSHEET.md stays the one de
 	await notes.write("CHEATSHEET", "rules");
 	const map = (await notes.read("MAP"))!.meta;
 	const cheatsheet = (await notes.read("CHEATSHEET"))!.meta;
-	assert.deepEqual(effectiveNotePolicy(map, "MAP.md"), { pinned: false, budget: 4096, readonly: false });
-	assert.deepEqual(effectiveNotePolicy(cheatsheet, "CHEATSHEET.md"), { pinned: true, budget: 2048, readonly: false });
+	assert.deepEqual(effectiveNotePolicy(map, "MAP.md"), { pinned: false, budget: 8192, readonly: false });
+	assert.deepEqual(effectiveNotePolicy(cheatsheet, "CHEATSHEET.md"), { pinned: true, budget: 4096, readonly: false });
 	await notes.rename("MAP", "moved-map");
-	assert.deepEqual(effectiveNotePolicy((await notes.read("moved-map"))!.meta, "moved-map.md"), { pinned: false, budget: 4096, readonly: false });
+	assert.deepEqual(effectiveNotePolicy((await notes.read("moved-map"))!.meta, "moved-map.md"), { pinned: false, budget: 8192, readonly: false });
 	const listed = data(await notesList.execute({}, context));
 	assert.equal(listed.files.find(file => file.address === "CHEATSHEET.md")?.pinned, true);
 	assert.equal(listed.files.find(file => file.address === "moved-map.md")?.pinned, false, "MAP.md keeps no special role after a move");
 });
 
 test("description normalizes to one line, persists, renders in read and list, and clears on empty", async t => {
-	const { notes, file, context } = fixture(t);
+	const { identity, notes, file, context } = fixture(t);
 	const written = await notesWrite.execute({ address: "described", content: "body", description: "  first\n\tsecond   third  " }, context);
 	assert.equal(written.ok, true);
 	assert.equal((await notes.read("described"))!.meta.description, "first second third");
@@ -309,23 +315,38 @@ test("description normalizes to one line, persists, renders in read and list, an
 	assert.equal((await notes.read("described"))!.meta.description, undefined);
 	assert.equal(/^description:/m.test(readFileSync(file("described.md"), "utf8")), false);
 
-	// Exactly 160 code points is accepted; 161 is refused naming the count and the limit.
-	await notes.write("max", "body", { description: "😀".repeat(160) });
+	// Exactly 160 code points saves cleanly; over 160 saves with a warning and truncates in boot.
+	const exact = await notesWrite.execute({ address: "max", content: "body", description: "😀".repeat(160) }, context);
+	assert.equal(exact.ok, true);
+	assert.deepEqual(data(exact).warnings, [], "160 astral code points fit without warning");
 	assert.equal((await notes.read("max"))!.meta.description, "😀".repeat(160), "160 astral code points fit");
+
 	const tooLong = "😀".repeat(161);
-	for (const attempt of [
-		() => notesWrite.execute({ address: "too-long", content: "body", description: tooLong }, context),
-		() => notesUpdate.execute({ address: "described", description: tooLong }, context),
-	]) {
-		const refusal = await attempt();
-		assert.equal(refusal.ok, false);
-		if (!refusal.ok) {
-			assert.equal(refusal.error.code, "invalid_description");
-			assert.match(refusal.error.message, /161 characters; limit is 160/);
-		}
-	}
-	assert.equal((await notes.read("too-long")), undefined, "a refused write saves nothing");
-	assert.equal((await notes.read("described"))!.meta.description, undefined, "a refused update leaves the note alone");
+	const writtenLong = await notesWrite.execute({ address: "too-long", content: "body", description: tooLong }, context);
+	assert.equal(writtenLong.ok, true);
+	assert.equal(data(writtenLong).warnings.length, 1);
+	assert.match(notesWrite.render(writtenLong), /<notesoup:warning>description is 161 chars \(max 160\); boot index truncates it\.<\/notesoup:warning>/);
+	assert.equal((await notes.read("too-long"))!.meta.description, tooLong, "an oversized description still saves whole");
+
+	const updatedLong = await notesUpdate.execute({ address: "described", description: tooLong }, context);
+	assert.equal(updatedLong.ok, true);
+	assert.equal(data(updatedLong).warnings.length, 1);
+	assert.match(notesUpdate.render(updatedLong), /<notesoup:warning>description is 161 chars \(max 160\); boot index truncates it\.<\/notesoup:warning>/);
+	assert.equal((await notes.read("described"))!.meta.description, tooLong);
+
+	const readLong = await notesRead.execute({ address: "too-long" }, context);
+	assert.equal(data(readLong).warnings.length, 1);
+	assert.match(notesRead.render(readLong), /<notesoup:warning>description is 161 chars \(max 160\)/);
+	const listLong = await notesList.execute({ glob: "too-long.md" }, context);
+	assert.equal(data(listLong).files[0]?.warnings.length, 1);
+	assert.match(notesList.render(listLong), /<notesoup:warning>description is 161 chars \(max 160\)/);
+
+	const renderedLong = await boot(identity);
+	assert.ok(renderedLong.includes(`${"😀".repeat(160)}…`), "boot index truncates saved over-160 descriptions");
+	assert.equal(renderedLong.includes(tooLong), false);
+
+	const shortened = await notesUpdate.execute({ address: "described", description: "short again" }, context);
+	assert.deepEqual(data(shortened).warnings, [], "shortening the description clears the warning");
 });
 
 test("boot auto-indexes unpinned notes newest first with description, fallback title, and pinned/crumpled omissions", async t => {

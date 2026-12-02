@@ -1,6 +1,6 @@
 import type { NotesNamespace, NotesSnapshot } from "./snapshot.js";
-import { effectiveNotePolicy, MAX_PINNED_NOTES, noteBudgetWarnings, pinnedPageOrder } from "../notes/policy.js";
-import { collapseDescription, MAX_DESCRIPTION_CHARS } from "../notes/frontmatter.js";
+import { effectiveNotePolicy, MAX_DESCRIPTION_CHARS, MAX_PINNED_NOTES, noteBudgetWarnings, pinnedPageOrder, renderWarnings, truncateToUtf8Bytes } from "../notes/policy.js";
+import { collapseDescription } from "../notes/frontmatter.js";
 import type { NoteRow } from "../notes/index.js";
 import { WINDOW_IDENTITY_OPEN_TAG, WINDOW_IDENTITY_CLOSE_TAG, MAPS_BLOCK, NAMELESS_AGENT, renderProtocolBlock, type BootToolNames } from "./text.js";
 
@@ -31,7 +31,7 @@ function feedTitle(body: string): string | undefined {
 	return raw.length === 0 ? undefined : truncated(raw, FALLBACK_TITLE_MAX_CHARS);
 }
 
-/** A stale hand-edited description is cut for display; the authored value was already refused at write time. */
+/** Oversized descriptions are cut for display in the boot index. */
 function summaryOf(row: NoteRow): string | undefined {
 	if (typeof row.meta.description === "string") {
 		const collapsed = collapseDescription(row.meta.description);
@@ -89,10 +89,18 @@ function notesIndex(snapshot: NotesSnapshot, tools: BootToolNames, agentName: st
 		if (omitted > 0) index.push(`… and ${omitted} more (use ${tools.notesList})`);
 		if (pinned.length === 0 && index.length === 0) continue;
 		const parts = pinned.map(row => {
-			const warnings = noteBudgetWarnings(row.body, effectiveNotePolicy(row.meta, row.path));
-			return [`── ${row.address} ──`, ...(warnings.length > 0 ? [warnings.join("\n")] : []), row.body, "── end of note ──"].join("\n\n");
+			const policy = effectiveNotePolicy(row.meta, row.path);
+			const warnings = noteBudgetWarnings(row.body, policy);
+			const cut = truncateToUtf8Bytes(row.body, policy.budget);
+			const body = !cut.truncated
+				? cut.text
+				: `${cut.text === "" ? "" : `${cut.text}\n\n`}[truncated at ${cut.shownChars}/${cut.totalChars}; offset_chars=${cut.shownChars}]`;
+			const note = [`── ${row.address} ──`, body, "── end of note ──"].join("\n\n");
+			return warnings.length > 0 ? `${renderWarnings(warnings)}\n${note}` : note;
 		});
-		if (pins.length > MAX_PINNED_NOTES) parts.push(`Warning: only ${MAX_PINNED_NOTES} pinned notes per notebook are injected; omitted pins: ${pins.slice(MAX_PINNED_NOTES).map(row => row.address).join(", ")}. Unpin some notes or read the omitted pages with ${tools.notes}.`);
+		if (pins.length > MAX_PINNED_NOTES) {
+			parts.push(renderWarnings([`only ${MAX_PINNED_NOTES} pinned notes per notebook are injected; omitted pins: ${pins.slice(MAX_PINNED_NOTES).map(row => row.address).join(", ")}. Unpin some notes or read the omitted pages with ${tools.notes}.`]));
+		}
 		if (index.length > 0) parts.push(pinned.length > 0 ? `── index ──\n\n${index.join("\n")}` : index.join("\n"));
 		shelves.push(section(namespace.label, parts.join("\n\n")));
 	}

@@ -2,8 +2,13 @@ import { NoteError } from "./errors.js";
 
 export type NotePolicyFields = { pinned?: boolean; budget?: number; readonly?: boolean };
 export type NotePolicy = Required<NotePolicyFields>;
-export const DEFAULT_NOTE_BUDGET = 4096;
+export const DEFAULT_NOTE_BUDGET = 8192;
+export const DEFAULT_CHEATSHEET_BUDGET = 4096;
 export const MAX_PINNED_NOTES = 5;
+export const WARNING_OPEN_TAG = "<notesoup:warning>";
+export const WARNING_CLOSE_TAG = "</notesoup:warning>";
+/** Boot index truncates descriptions past this code-point cap; longer values still save with a warning. */
+export const MAX_DESCRIPTION_CHARS = 160;
 /** Defaults and ordering live here; no other layer assigns behavior by page name. */
 const DEFAULT_PINNED_PAGES = ["CHEATSHEET.md"] as const;
 
@@ -12,7 +17,7 @@ export function validateNotePolicy(fields: NotePolicyFields): void {
 		if (fields[key] !== undefined && typeof fields[key] !== "boolean") throw new NoteError("invalid_policy", `${key} must be a boolean.`);
 	}
 	if (fields.budget !== undefined && (!Number.isSafeInteger(fields.budget) || fields.budget <= 0)) {
-		throw new NoteError("invalid_policy", "budget must be a positive safe integer of Unicode code points.");
+		throw new NoteError("invalid_policy", "budget must be a positive integer.");
 	}
 }
 
@@ -22,7 +27,7 @@ export function effectiveNotePolicy(fields: NotePolicyFields, path: string): Not
 	const defaultPage = DEFAULT_PINNED_PAGES.some(page => page === path);
 	return {
 		pinned: fields.pinned ?? defaultPage,
-		budget: fields.budget ?? (defaultPage ? 2048 : DEFAULT_NOTE_BUDGET),
+		budget: fields.budget ?? (defaultPage ? DEFAULT_CHEATSHEET_BUDGET : DEFAULT_NOTE_BUDGET),
 		readonly: fields.readonly ?? false,
 	};
 }
@@ -32,9 +37,43 @@ export function pinnedPageOrder(path: string): number {
 	return index === -1 ? DEFAULT_PINNED_PAGES.length : index;
 }
 
+export function truncateToUtf8Bytes(text: string, maxBytes: number): { text: string; shownChars: number; totalChars: number; truncated: boolean } {
+	if (Buffer.byteLength(text, "utf8") <= maxBytes) return { text, shownChars: 0, totalChars: 0, truncated: false };
+	const chars = Array.from(text);
+	let bytes = 0;
+	let shown = 0;
+	for (const char of chars) {
+		const size = Buffer.byteLength(char, "utf8");
+		if (bytes + size > maxBytes) break;
+		bytes += size;
+		shown++;
+	}
+	return { text: chars.slice(0, shown).join(""), shownChars: shown, totalChars: chars.length, truncated: true };
+}
+
+export function renderWarnings(warnings: readonly string[]): string {
+	if (warnings.length === 0) return "";
+	if (warnings.length === 1) return `${WARNING_OPEN_TAG}${warnings[0]}${WARNING_CLOSE_TAG}`;
+	return `${WARNING_OPEN_TAG}\n${warnings.join("\n")}\n${WARNING_CLOSE_TAG}`;
+}
+
 export function noteBudgetWarnings(body: string, policy: NotePolicy): string[] {
-	const count = Array.from(body).length;
-	return count > policy.budget ? [`Warning: note body is ${count} Unicode code points, over budget ${policy.budget} — boil it down.`] : [];
+	const bytes = Buffer.byteLength(body, "utf8");
+	if (bytes <= policy.budget) return [];
+	const action = policy.pinned ? "boot truncates it to budget — trim, split, or unpin." : "trim or split it.";
+	return [`note body is ${bytes} bytes (budget ${policy.budget}); ${action}`];
+}
+
+export function noteDescriptionWarnings(description?: string): string[] {
+	if (description === undefined) return [];
+	const count = Array.from(description).length;
+	return count > MAX_DESCRIPTION_CHARS
+		? [`description is ${count} chars (max ${MAX_DESCRIPTION_CHARS}); boot index truncates it.`]
+		: [];
+}
+
+export function noteWarnings(body: string, policy: NotePolicy, description?: string): string[] {
+	return [...noteBudgetWarnings(body, policy), ...noteDescriptionWarnings(description)];
 }
 
 export function assertNoteUnlocked(fields: NotePolicyFields, unlock?: boolean): void {

@@ -254,8 +254,8 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 		label: "Empty Brain",
 		description: "Clear your in-context memory and start a fresh context window. Your session, notes, and history survive. Pass `last_word` to stick a tiny note on your forehead for after the wipe.",
 		parameters: Type.Object({
-			last_word: Type.Optional(Type.String({ description: `A tiny sticky note, at most ${LAST_WORD_ADVERTISED_CHARS} characters. After the wipe it is slapped on your forehead; longer notes are refused.` })),
-			terminate: Type.Optional(Type.Boolean({ description: "Stop after the wipe. Default: false." })),
+			last_word: Type.Optional(Type.String({ description: `A tiny sticky note (at most ${LAST_WORD_ADVERTISED_CHARS} characters), slapped on your forehead after the wipe.` })),
+			terminate: Type.Optional(Type.Boolean({ description: "Stop after the wipe." })),
 		}, { additionalProperties: false }),
 		renderCall: emptyBrainRenderers.renderCall,
 		renderResult: emptyBrainRenderers.renderResult,

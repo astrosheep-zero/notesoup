@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -15,19 +15,26 @@ import { TOOL_OUTPUT_MAX_BYTES } from "../src/tools/output.js";
 
 function fixture(t: test.TestContext) {
 	const home = mkdtempSync(join(tmpdir(), "dream-tools-"));
-	t.after(() => rmSync(home, { recursive: true, force: true }));
-	const mark = (name: string) => {
-		mkdirSync(join(home, "project", name), { recursive: true });
-		writeFileSync(join(home, "project", name, ".project"), JSON.stringify({ id: name, path: `/work/${name}` }));
+	const work = realpathSync(mkdtempSync(join(tmpdir(), "dream-work-")));
+	t.after(() => {
+		rmSync(home, { recursive: true, force: true });
+		rmSync(work, { recursive: true, force: true });
+	});
+	const dir = (rel: string) => {
+		const path = join(work, rel);
+		mkdirSync(path, { recursive: true });
+		return path;
 	};
-	mark("alpha");
-	mark("beta");
+	const alphaDir = dir("alpha");
+	const betaDir = dir("beta");
+	assert.equal(projectKey(alphaDir, home), "alpha");
+	assert.equal(projectKey(betaDir, home), "beta");
 	const as = (sessionId: string, projectKey: string): NotesIdentity => ({ home, sessionId, projectKey, agent: "root", model: "m" });
-	return { home, as };
+	return { home, work, alphaDir, betaDir, dir, as };
 }
 
 test("a dream opens one other project, writes its notes, deletes only crumpled ones, then closes", async (t) => {
-	const { home, as } = fixture(t);
+	const { home, alphaDir, betaDir, as } = fixture(t);
 	// Seed: beta's project note and two beta sessions, plus one alpha session.
 	await createNotesStore(as("b1", "beta")).write("@project/rule", "keep");
 	await createNotesStore(as("b1", "beta")).write("checkpoint", "old");
@@ -37,23 +44,23 @@ test("a dream opens one other project, writes its notes, deletes only crumpled o
 
 	const me = as("now", "alpha");
 	const state: DreamState = {};
-	const ident = () => notesToolContext(dreamingIdentity(me, state), "/work/alpha");
+	const ident = () => notesToolContext(dreamingIdentity(me, state), alphaDir);
 
 	// Closed: named notebooks are read-only and forget refuses.
 	assert.equal((await notesWrite.execute({ address: "@projects/beta/rule", content: "x" }, ident())).ok, false);
 	assert.equal((await dreamForget.execute({ address: "@sessions/b2/trash" }, me, state)).ok, false);
 
-	const begun = await dreamBegin.execute({ project: "beta" }, notesToolContext(me, "/work/alpha"), state);
+	const begun = await dreamBegin.execute({ cwd: betaDir }, notesToolContext(me, alphaDir), state);
 	assert.ok(begun.ok);
 	assert.deepEqual(begun.data.files.map(f => f.address).sort(), ["@projects/beta/rule.md", "@sessions/b1/checkpoint.md", "@sessions/b2/trash.md"]);
 	assert.ok(begun.data.files.every(f => typeof f.last_accessed === "string"), "the dream's list shows each note's last access");
 	const beganText = dreamBegin.render(begun);
 	assert.match(beganText, /\| accessed /);
-	assert.match(beganText, /^dreaming over beta \(baseline [0-9a-f]+, project_root \/work\/beta\)/);
-	assert.equal(beganText.split("/work/beta").length - 1, 1, "the project root is printed once in the header, not on every row");
+	assert.match(beganText, new RegExp(`^dreaming over beta \\(baseline [0-9a-f]+, project_root ${betaDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`));
+	assert.equal(beganText.split(betaDir).length - 1, 1, "the project root is printed once in the header, not on every row");
 	assert.doesNotMatch(beganText, /pinned false|budget 4096|readonly false/, "path-default policy adds no row noise");
-	assert.equal((await dreamBegin.execute({}, notesToolContext(me, "/work/alpha"), state)).ok, false, "only one dream at a time");
-	assert.equal((await dreamBegin.execute({ project: "beta" }, notesToolContext(as("other", "alpha"), "/work/alpha"), {})).ok, false, "another session can't dream the same project");
+	assert.equal((await dreamBegin.execute({}, notesToolContext(me, alphaDir), state)).ok, false, "only one dream at a time");
+	assert.equal((await dreamBegin.execute({ cwd: betaDir }, notesToolContext(as("other", "alpha"), alphaDir), {})).ok, false, "another session can't dream the same project");
 
 	assert.ok((await notesWrite.execute({ address: "@projects/beta/rule", content: "merged" }, ident())).ok);
 	assert.ok((await notesUpdate.execute({ address: "@sessions/b1/checkpoint", edits: [{ oldText: "old", newText: "new" }] }, ident())).ok);
@@ -79,25 +86,25 @@ test("a dream opens one other project, writes its notes, deletes only crumpled o
 });
 
 test("pending openings exclude concurrent begins and stale cleanup preserves a newer generation", async (t) => {
-	const { as } = fixture(t);
+	const { alphaDir, betaDir, as } = fixture(t);
 	const me = as("s", "alpha");
 	const state: DreamState = {};
-	const old = dreamBegin.execute({}, notesToolContext(me, "/work/alpha"), state);
+	const old = dreamBegin.execute({}, notesToolContext(me, alphaDir), state);
 	const pending = state.pending;
 	assert.ok(pending, "ownership is visible before the first await");
 	assert.equal(state.project, undefined, "opening does not publish dream permissions yet");
 	assert.equal(dreamingIdentity(me, state), me);
-	const concurrent = await dreamBegin.execute({ project: "beta" }, notesToolContext(me, "/work/alpha"), state);
+	const concurrent = await dreamBegin.execute({ cwd: betaDir }, notesToolContext(me, alphaDir), state);
 	assert.ok(!concurrent.ok && concurrent.error.code === "already_dreaming");
 	assert.equal(state.pending, pending);
 
 	abandonDream(state);
-	const newer = dreamBegin.execute({ project: "beta" }, notesToolContext(me, "/work/alpha"), state);
+	const newer = dreamBegin.execute({ cwd: betaDir }, notesToolContext(me, alphaDir), state);
 	const newerPending = state.pending;
 	assert.ok(newerPending && newerPending.generation > pending.generation);
 	const cancelled = await old;
 	assert.ok(!cancelled.ok && cancelled.error.code === "cancelled");
-	const refused = await dreamBegin.execute({}, notesToolContext(me, "/work/alpha"), {});
+	const refused = await dreamBegin.execute({}, notesToolContext(me, alphaDir), {});
 	assert.ok(!refused.ok && refused.error.code === "already_dreaming");
 	const begun = await newer;
 	assert.ok(begun.ok);
@@ -180,54 +187,46 @@ test("dream_begin reports the stored access, and dream reads do not refresh it",
 });
 
 test("dream_begin bounds the complete rendered snapshot, not JSON", async (t) => {
-	const { as } = fixture(t);
+	const { alphaDir, as } = fixture(t);
 	const me = as("s", "alpha"), state: DreamState = {};
 	t.after(() => abandonDream(state));
 	const store = createNotesStore(me);
 	for (let i = 0; i < 120; i++) await store.write(`@project/note-${i}`, "body", { description: "\\".repeat(160) });
-	const result = await dreamBegin.execute({}, notesToolContext(me, "/work/alpha"), state);
+	const result = await dreamBegin.execute({}, notesToolContext(me, alphaDir), state);
 	assert.ok(result.ok);
 	const text = dreamBegin.render(result);
 	assert.ok(Buffer.byteLength(text) <= TOOL_OUTPUT_MAX_BYTES);
 	assert.ok(Buffer.byteLength(JSON.stringify(result.data)) > TOOL_OUTPUT_MAX_BYTES, "JSON is not charged");
 	assert.ok(result.data.more > 0);
 	assert.equal(result.data.files.length + result.data.more, 120);
-	assert.match(text, /^dreaming over alpha \(baseline [0-9a-f]+, project_root \/work\/alpha\)/);
+	assert.match(text, new RegExp(`^dreaming over alpha \\(baseline [0-9a-f]+, project_root ${alphaDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`));
 	assert.match(text, /more matching notes omitted/);
 });
 
-test("dream_begin rejects conflicting or invalid directory arguments before locking", async (t) => {
-	const { home, as } = fixture(t);
+test("dream_begin rejects invalid directory arguments before locking", async (t) => {
+	const { home, alphaDir, as } = fixture(t);
 	const me = as("s", "alpha");
-	const context = notesToolContext(me, home);
+	const context = notesToolContext(me, alphaDir);
 	const state: DreamState = {};
 	const file = join(home, "file");
 	writeFileSync(file, "not a directory");
-	for (const [params, code] of [
-		[{ project: "alpha", cwd: home }, "invalid_params"],
-		[{ cwd: join(home, "missing") }, "invalid_cwd"],
-		[{ cwd: file }, "invalid_cwd"],
+	for (const params of [
+		{ cwd: join(home, "missing") },
+		{ cwd: file },
 	] as const) {
 		const result = await dreamBegin.execute(params, context, state);
-		assert.ok(!result.ok && result.error.code === code);
+		assert.ok(!result.ok && result.error.code === "invalid_cwd");
 		assert.deepEqual(state, {});
 		assert.equal(existsSync(join(home, ".dream.lock.sqlite")), false);
 	}
 	assert.ok((await dreamBegin.execute({}, context, state)).ok);
-	const already = await dreamBegin.execute({ project: "alpha", cwd: file }, context, state);
+	const already = await dreamBegin.execute({ cwd: file }, context, state);
 	assert.ok(!already.ok && already.error.code === "already_dreaming");
 	assert.ok((await dreamEnd.execute({}, me, state)).ok);
 });
 
-test("dream_begin refuses an unknown project", async (t) => {
-	const { as } = fixture(t);
-	const state: DreamState = {};
-	assert.equal((await dreamBegin.execute({ project: "nope" }, notesToolContext(as("s", "alpha"), "/work/alpha"), state)).ok, false);
-	assert.equal(state.project, undefined);
-});
-
 test("dream_forget resolves address aliases before authorizing deletion", async (t) => {
-	const { home, as } = fixture(t);
+	const { home, alphaDir, betaDir, as } = fixture(t);
 	const alpha = as("alpha-session", "alpha");
 	await createNotesStore(alpha).write("@project/precious", "keep alpha");
 	await createNotesStore(alpha).update("@project/precious", undefined, { crumpled: true });
@@ -237,7 +236,7 @@ test("dream_forget resolves address aliases before authorizing deletion", async 
 	await createNotesStore(as("beta-session", "beta")).update("@project/trash", undefined, { crumpled: true });
 
 	const state: DreamState = {};
-	assert.ok((await dreamBegin.execute({ project: "beta" }, notesToolContext(alpha, "/work/alpha"), state)).ok);
+	assert.ok((await dreamBegin.execute({ cwd: betaDir }, notesToolContext(alpha, alphaDir), state)).ok);
 	for (const address of ["@projects/alpha/precious", "@project/precious", "local"]) {
 		const refused = await dreamForget.execute({ address }, alpha, state);
 		assert.equal(refused.ok, false, `${address} is outside the beta dream`);
@@ -251,36 +250,37 @@ test("dream_forget resolves address aliases before authorizing deletion", async 
 });
 
 test("named-project mutation receipts carry their project metadata and fit their own schemas", async (t) => {
-	const { home, as } = fixture(t);
+	const { home, alphaDir, betaDir, dir, as } = fixture(t);
 	// A same-basename checkout makes the dreamed notebook carry a sibling hint.
-	mkdirSync(join(home, "project", "beta-1"), { recursive: true });
-	writeFileSync(join(home, "project", "beta-1", ".project"), JSON.stringify({ id: "host/two/beta", path: "/work/two/beta" }));
+	const betaTwoDir = dir(join("two", "beta"));
+	assert.equal(projectKey(betaTwoDir, home), "beta-1");
 	const me = as("now", "alpha");
 	const state: DreamState = {};
-	const ident = () => notesToolContext(dreamingIdentity(me, state), "/work/alpha");
+	const ident = () => notesToolContext(dreamingIdentity(me, state), alphaDir);
 
 	assert.equal((await notesWrite.execute({ address: "@projects/beta-1/rule", content: "x" }, ident())).ok, false, "named projects stay read-only outside a dream");
-	const begun = await dreamBegin.execute({ project: "beta-1" }, notesToolContext(me, "/work/alpha"), state);
+	const begun = await dreamBegin.execute({ cwd: betaTwoDir }, notesToolContext(me, alphaDir), state);
 	assert.ok(begun.ok);
 	const header = dreamBegin.render(begun);
-	assert.match(header, /^dreaming over beta-1 \(baseline [0-9a-f]+, project_root \/work\/two\/beta\)\n  Same-basename projects: beta \(\/work\/beta\)\n/);
+	const esc = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	assert.match(header, new RegExp(`^dreaming over beta-1 \\(baseline [0-9a-f]+, project_root ${esc(betaTwoDir)}\\)\\n  Same-basename projects: beta \\(${esc(betaDir)}\\)\\n`));
 	assert.doesNotMatch(header, /\(project_root/, "rows never repeat the header's project context");
 
 	const written = await notesWrite.execute({ address: "@projects/beta-1/rule", content: "merged" }, ident());
 	assert.ok(written.ok);
-	assert.equal(written.data.project_root, "/work/two/beta");
-	assert.deepEqual(written.data.project_siblings, [{ name: "beta", path: "/work/beta" }]);
+	assert.equal(written.data.project_root, betaTwoDir);
+	assert.deepEqual(written.data.project_siblings, [{ name: "beta", path: betaDir }]);
 
 	const updated = await notesUpdate.execute({ address: "@projects/beta-1/rule", edits: [{ oldText: "merged", newText: "done" }] }, ident());
 	assert.ok(updated.ok);
-	assert.equal(updated.data.project_root, "/work/two/beta");
-	assert.deepEqual(updated.data.project_siblings, [{ name: "beta", path: "/work/beta" }]);
+	assert.equal(updated.data.project_root, betaTwoDir);
+	assert.deepEqual(updated.data.project_siblings, [{ name: "beta", path: betaDir }]);
 
 	assert.ok((await notesUpdate.execute({ address: "@projects/beta-1/rule", crumpled: true }, ident())).ok);
 	const forgotten = await dreamForget.execute({ address: "@projects/beta-1/rule" }, me, state);
 	assert.ok(forgotten.ok);
-	assert.equal(forgotten.data.project_root, "/work/two/beta");
-	assert.deepEqual(forgotten.data.project_siblings, [{ name: "beta", path: "/work/beta" }]);
+	assert.equal(forgotten.data.project_root, betaTwoDir);
+	assert.deepEqual(forgotten.data.project_siblings, [{ name: "beta", path: betaDir }]);
 	assert.ok((await dreamEnd.execute({}, me, state)).ok);
 });
 
@@ -314,7 +314,7 @@ test("a killed dream releases its lock without blocking project claims or note w
 });
 
 test("a notes-home lock prevents interleaved dream Git audits", async (t) => {
-	const { home, as } = fixture(t);
+	const { home, alphaDir, betaDir, as } = fixture(t);
 	const alpha = as("alpha-session", "alpha"), beta = as("beta-session", "beta");
 	await createNotesStore(alpha).write("@project/note", "before alpha");
 	await createNotesStore(beta).write("@project/note", "before beta");
@@ -323,11 +323,11 @@ test("a notes-home lock prevents interleaved dream Git audits", async (t) => {
 	writeFileSync(join(staged, ".project"), "{}");
 	projectKey("/work/another", home);
 	const alphaState: DreamState = {}, betaState: DreamState = {};
-	const begun = await dreamBegin.execute({ project: "alpha" }, notesToolContext(alpha, "/work/alpha"), alphaState);
+	const begun = await dreamBegin.execute({}, notesToolContext(alpha, alphaDir), alphaState);
 	assert.ok(begun.ok);
-	assert.ok((await notesWrite.execute({ address: "@project/note", content: "after alpha" }, notesToolContext(dreamingIdentity(alpha, alphaState), "/work/alpha"))).ok);
+	assert.ok((await notesWrite.execute({ address: "@project/note", content: "after alpha" }, notesToolContext(dreamingIdentity(alpha, alphaState), alphaDir))).ok);
 
-	const refused = await dreamBegin.execute({ project: "beta" }, notesToolContext(beta, "/work/alpha"), betaState);
+	const refused = await dreamBegin.execute({}, notesToolContext(beta, betaDir), betaState);
 	assert.equal(refused.ok, false, "a different project cannot share the home's Git audit");
 	assert.ok(!refused.ok && refused.error.code === "already_dreaming");
 	assert.deepEqual(betaState, {}, "a refused dream publishes no state");
@@ -343,6 +343,6 @@ test("a notes-home lock prevents interleaved dream Git audits", async (t) => {
 	assert.match(changed, /project\/alpha\/note\.md/);
 	assert.doesNotMatch(changed, /project\/beta\/note\.md/);
 	assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: home, encoding: "utf8" }), "");
-	assert.ok((await dreamBegin.execute({ project: "beta" }, notesToolContext(beta, "/work/alpha"), betaState)).ok, "the next dream can start after the home lock is released");
+	assert.ok((await dreamBegin.execute({}, notesToolContext(beta, betaDir), betaState)).ok, "the next dream can start after the home lock is released");
 	assert.ok((await dreamEnd.execute({}, beta, betaState)).ok);
 });

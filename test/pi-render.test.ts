@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { notesRead, notesToolContext, notesUpdate, notesWrite } from "../src/index.js";
+import { createNotesStore, notesRead, notesToolContext, notesUpdate, notesWrite } from "../src/index.js";
 import { initTheme, type AgentToolResult, type Theme } from "@earendil-works/pi-coding-agent";
 import { Box, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { emptyBrainRenderers, notesReadRenderers, notesUpdateRenderers, notesWriteRenderers } from "../plugins/pi/render.js";
@@ -95,8 +95,10 @@ test("empty_brain keeps the divider and handoff within very narrow widths", () =
 test("real policy receipts keep policy and budget warnings visible in collapsed and expanded Pi views", async t => {
 	const home = mkdtempSync(join(tmpdir(), "policy-render-"));
 	t.after(() => rmSync(home, { recursive: true, force: true }));
-	const context = notesToolContext({ home, sessionId: "render", projectKey: "render", agent: "root", model: "test" }, home);
-	const writeArgs = { address: "custom", content: "😀".repeat(3), budget: 2, pinned: true, readonly: false };
+	const identity = { home, sessionId: "render", projectKey: "render", agent: "root", model: "test" };
+	const context = notesToolContext(identity, home);
+	await createNotesStore(identity).write("custom", "seed", { budget: 8, pinned: true });
+	const writeArgs = { address: "custom", content: "😀".repeat(3), pinned: true, readonly: false };
 	const written = receiptResult(await notesWrite.execute(writeArgs, context));
 	const updateArgs = { address: "custom", readonly: true, edits: [{ oldText: "😀".repeat(3), newText: "😀".repeat(4) }] };
 	const updated = receiptResult(await notesUpdate.execute(updateArgs, context));
@@ -106,14 +108,14 @@ test("real policy receipts keep policy and budget warnings visible in collapsed 
 	assert.ok(read.structuredContent);
 	for (const expanded of [false, true]) {
 		const views = [
-			{ component: notesWriteRenderers.renderResult(written, { expanded }, flatTheme, { args: writeArgs }), locked: false, count: 3 },
-			{ component: notesUpdateRenderers.renderResult(updated, { expanded }, flatTheme, { args: updateArgs }), locked: true, count: 4 },
-			{ component: notesReadRenderers.renderResult(read, { expanded }, flatTheme), locked: true, count: 4 },
+			{ component: notesWriteRenderers.renderResult(written, { expanded }, flatTheme, { args: writeArgs }), locked: false, bytes: 12 },
+			{ component: notesUpdateRenderers.renderResult(updated, { expanded }, flatTheme, { args: updateArgs }), locked: true, bytes: 16 },
+			{ component: notesReadRenderers.renderResult(read, { expanded }, flatTheme), locked: true, bytes: 16 },
 		];
-		for (const { component, locked, count } of views) {
+		for (const { component, locked, bytes } of views) {
 			const text = lines(component, 48).replace(/\s+/g, " ");
-			assert.ok(text.includes(`pinned true | budget 2 | readonly ${locked}`));
-			assert.ok(text.includes(`Warning: note body is ${count} Unicode code points, over budget 2`), `warning must not be clipped or hidden when expanded=${expanded}`);
+			assert.ok(text.includes(`pinned true | budget 8 | readonly ${locked}`));
+			assert.ok(text.includes(`note body is ${bytes} bytes (budget 8)`), `warning must not be clipped or hidden when expanded=${expanded}`);
 		}
 	}
 });

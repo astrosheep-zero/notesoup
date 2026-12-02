@@ -83,7 +83,7 @@ export function registerTools(ctx: Context, engine: NotesoupCompactionEngine): v
 	register(ctx, historyRead, (agent) => [historyContext(ctx, agent.session.id)] as const);
 	ctx.tools.register(defineTool({
 		name: "empty_brain",
-		description: "Open a fresh context window after this tool batch. Write recovery notes first; notes and raw history stay on disk.",
+		description: "Open a fresh context window after this tool batch. Write recovery notes first; notes and raw history survive.",
 		parameters: {},
 		output: { schema: { type: "object", properties: { window_id: { type: "string", required: true }, reset_requested: { type: "boolean", required: true } }, additionalProperties: false }, render: (_args, value) => [{ type: "text", text: `notesoup: reset requested for ${value.window_id}; finish this tool batch, then recover from your notes.` }] },
 		async execute(_args, exec) {

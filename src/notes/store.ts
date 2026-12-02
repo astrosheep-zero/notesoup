@@ -8,10 +8,10 @@ import { isFilesystemError } from "./fs-error.js";
 import { snapshotNotesIdentity, type NotesIdentity } from "./identity.js";
 import { NoteError } from "./errors.js";
 import { MAX_NOTE_BYTES, MAX_NOTE_PATH_BYTES } from "./constants.js";
-import { collapseDescription, isOrigin, localIso, MAX_DESCRIPTION_CHARS, parseNote, serializeNote, stripLeadingFrontmatter, type NoteMeta, type Origin } from "./frontmatter.js";
+import { collapseDescription, isOrigin, localIso, parseNote, serializeNote, stripLeadingFrontmatter, type NoteMeta, type Origin } from "./frontmatter.js";
 import { namespaceSlugs, noteFileName, physicalPath, scopeDir, isSessionId, SLUG_PATTERN, type Scope } from "./paths.js";
 import { projectReceipt, type ProjectReceipt } from "./project-namespace.js";
-import { applyNotePolicy, assertNoteUnlocked, effectiveNotePolicy, MAX_PINNED_NOTES, noteBudgetWarnings, validateNotePolicy, type NotePolicyFields } from "./policy.js";
+import { applyNotePolicy, assertNoteUnlocked, effectiveNotePolicy, MAX_PINNED_NOTES, noteWarnings, validateNotePolicy, type NotePolicyFields } from "./policy.js";
 
 export type { NoteMeta, Origin, Scope };
 
@@ -192,15 +192,6 @@ function assertOrigin(value: unknown): Origin {
 	return value;
 }
 
-/** A description is one normalized line; empty clears it. Only the authored value is refused, never read. */
-function normalizeDescription(value: string): string | undefined {
-	const collapsed = collapseDescription(value);
-	if (collapsed === undefined) return undefined;
-	const count = Array.from(collapsed).length;
-	if (count > MAX_DESCRIPTION_CHARS) throw new NoteError("invalid_description", `description is ${count} characters; limit is ${MAX_DESCRIPTION_CHARS}.`);
-	return collapsed;
-}
-
 function assertWho(value: unknown, scope: Scope): string {
 	if (typeof value !== "string" || !(scope === "session" ? isSessionId(value) : SLUG_PATTERN.test(value))) {
 		throw new NoteError("invalid_scope", scope === "session" ? "session id must be a safe single directory component" : "who must be a canonical lowercase slug");
@@ -323,7 +314,7 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 	async function write(address: string, content: string, options: WriteOptions = {}): Promise<NoteWriteResult> {
 		const stableOptions = { ...options };
 		validateNotePolicy(stableOptions);
-		const description = stableOptions.description === undefined ? undefined : normalizeDescription(stableOptions.description);
+		const description = stableOptions.description === undefined ? undefined : collapseDescription(stableOptions.description);
 		const destination = assertAddress(address);
 		assertWritablePath(destination.path);
 		const scope = destination.scope;
@@ -363,7 +354,7 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 			assertSerializedSize(serialized);
 			await assertPinAdmission(root, noteFileName(destination.path), meta, previous);
 			await atomicWrite(path, serialized);
-			return { meta, outcome, warnings: noteBudgetWarnings(cleanBody, effectiveNotePolicy(meta, noteFileName(destination.path))) };
+			return { meta, outcome, warnings: noteWarnings(cleanBody, effectiveNotePolicy(meta, noteFileName(destination.path)), meta.description) };
 		}));
 	}
 
@@ -389,7 +380,7 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 		const operations = edits === undefined ? [] : edits.map((operation) => ({ ...operation }));
 		const stableOptions = { ...options };
 		validateNotePolicy(stableOptions);
-		const description = stableOptions.description === undefined ? undefined : normalizeDescription(stableOptions.description);
+		const description = stableOptions.description === undefined ? undefined : collapseDescription(stableOptions.description);
 		const from = assertAddress(address);
 		const destination = stableOptions.renameTo === undefined ? from : assertAddress(stableOptions.renameTo);
 		assertWritablePath(destination.path);
@@ -473,7 +464,7 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 				moved ? { root: fromRoot, path: noteFileName(from.path), meta: beforeMeta } : undefined);
 			await atomicWrite(sameFile ? sourceReal! : path, serialized);
 			if (moved) await rm(fromPath, { force: true });
-			return { meta, warnings: noteBudgetWarnings(next, effectiveNotePolicy(meta, noteFileName(destination.path))), applied, resolvedScope: scope, change, moved, replacedCrumpledTarget: moved && targetRaw !== undefined };
+			return { meta, warnings: noteWarnings(next, effectiveNotePolicy(meta, noteFileName(destination.path)), meta.description), applied, resolvedScope: scope, change, moved, replacedCrumpledTarget: moved && targetRaw !== undefined };
 		};
 		return withPathQueues([fromRoot, root], () => withPathQueues([fromPath, path], mutate));
 	}
@@ -567,7 +558,7 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 		const rows: NoteSearchRow[] = [];
 		for await (const note of scan(stableOptions, status)) {
 			const { address, path, scope, meta, body } = note;
-			const warnings = noteBudgetWarnings(body, effectiveNotePolicy(meta, path));
+			const warnings = noteWarnings(body, effectiveNotePolicy(meta, path), meta.description);
 			if (stableQueries.length === 0) {
 				rows.push({ address, path, scope, meta, warnings, matches: [] });
 				continue;

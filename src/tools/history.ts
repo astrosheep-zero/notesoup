@@ -136,7 +136,7 @@ async function loadTimeline(context: HistoryContext, session: string | undefined
 
 const sessionParameter = (description: string) => Type.Optional(Type.String({ minLength: 1, description }));
 const limitParameter = (description: string) => Type.Optional(Type.Integer({ minimum: 1, maximum: 500, description }));
-const previewParameter = Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_READ_WINDOW_CHARS, description: "Maximum characters per preview (default 2500)." }));
+const previewParameter = Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_READ_WINDOW_CHARS, description: "Maximum characters per preview." }));
 const seqBound = (description: string) => Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description }));
 const timeBound = (description: string) => Type.Optional(Type.String({ description: `${description} ISO 8601 (local time if no offset).` }));
 
@@ -149,20 +149,20 @@ function parseTimeBounds(params: { since?: string; until?: string }): Outcome<{ 
 }
 
 export const historyListParameters = Type.Object({
-	session: sessionParameter("One session ID or prefix (optionally harness-qualified, e.g. pi:abc), or a wildcard pattern (e.g. * or pi:*) to list one representative event per session. Omit for the current session."),
+	session: sessionParameter("Session ID, prefix, or wildcard (e.g. `*`, `pi:*`) for one event per session. Omit for current session."),
 	roles: historyRoles(true),
-	after: seqBound("Exclusive seq; page forward. Use 0 to start at the beginning. Single-session only."),
-	before: seqBound("Exclusive seq; without after, take the newest eligible events. Single-session only."),
-	since: timeBound("Exclusive start time; take oldest matching events or sessions first."),
-	until: timeBound("Exclusive end time; without since, take newest matching events or sessions first."),
-	limit: limitParameter("Events or sessions per page (default 20); folded runs don't count."),
+	after: seqBound("Exclusive seq; page forward (0 starts at the beginning)."),
+	before: seqBound("Exclusive seq; without `after`, takes newest events."),
+	since: timeBound("Exclusive start time; oldest first."),
+	until: timeBound("Exclusive end time; without `since`, newest first."),
+	limit: limitParameter("Events or sessions per page."),
 	max_chars_per_item: previewParameter,
 }, { additionalProperties: false });
 
 export const historyList: Operation<typeof historyListParameters, TimelinePage | SearchPage, [HistoryContext, HistoryTextWrapper?]> = {
 	name: "history_list",
 	label: "Browse history",
-	description: "Browse one session's timeline, oldest to newest; or use a wildcard pattern (e.g. * or pi:*) to list one representative event per session. Follow older/newer to page, expand to see folded events, or use history_read to read one event.",
+	description: "Browse one session's timeline (oldest to newest), or pass a wildcard `session` to overview matching sessions.",
 	parameters: historyListParameters,
 	async execute(params, context, wrapText = plainText) {
 		const { after, before, roles, limit, max_chars_per_item } = params;
@@ -228,13 +228,13 @@ export const historyList: Operation<typeof historyListParameters, TimelinePage |
 /* ------------------------------------------------------------------ history_search */
 
 export const historySearchParameters = Type.Object({
-	session: sessionParameter("Session ID, prefix, or wildcard pattern (e.g. * or pi:*). Omit for the current session."),
+	session: sessionParameter("Session ID, prefix, or wildcard (e.g. `*`, `pi:*`). Omit for current session."),
 	query: searchQuery("Case-insensitive literal text, or a list (any match)."),
-	since: timeBound("Exclusive start time; take oldest matches first."),
-	until: timeBound("Exclusive end time; without since, take newest matches first."),
+	since: timeBound("Exclusive start time; oldest matches first."),
+	until: timeBound("Exclusive end time; without `since`, newest matches first."),
 	roles: historyRoles(),
-	context: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "Visible neighboring events on each side of a hit." })),
-	limit: limitParameter("Hits per page (default 20); search context doesn't count."),
+	context: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "Neighboring events shown on each side of a hit." })),
+	limit: limitParameter("Hits per page."),
 	max_chars_per_item: previewParameter,
 }, { additionalProperties: false });
 
@@ -254,7 +254,7 @@ function searchSelection(params: Static<typeof historySearchParameters>): Outcom
 export const historySearch: Operation<typeof historySearchParameters, SearchPage, [HistoryContext, HistoryTextWrapper?]> = {
 	name: "history_search",
 	label: "Search history",
-	description: "Find passages by literal text in one or more sessions, including tool arguments and output. Use the returned session, seq and offset with history_read.",
+	description: "Search passages by literal text in one or more sessions, including tool arguments and output.",
 	parameters: historySearchParameters,
 	async execute(params, context, wrapText = plainText) {
 		const selection = searchSelection(params);
@@ -310,12 +310,12 @@ export const historySearch: Operation<typeof historySearchParameters, SearchPage
 
 /* ------------------------------------------------------------------ history_read */
 
-export const historyReadParameters = Type.Object({ session: sessionParameter("Session ID or prefix. Omit for the current session."), seq: Type.Integer({ minimum: 1, description: "Event seq from history_list or history_search; include its session if shown." }), ...TextWindowRequestSchema }, { additionalProperties: false });
+export const historyReadParameters = Type.Object({ session: sessionParameter("Session ID or prefix. Omit for current session."), seq: Type.Integer({ minimum: 1, description: "Event seq to read." }), ...TextWindowRequestSchema }, { additionalProperties: false });
 
 export const historyRead: Operation<typeof historyReadParameters, HistoryReadData, [HistoryContext, HistoryTextWrapper?]> = {
 	name: "history_read",
 	label: "Read history event",
-	description: "Read one event, including recorded tool arguments, output and nested calls. For long events, follow the continuation offset_chars.",
+	description: "Read one history event, including tool arguments, output, and nested calls.",
 	parameters: historyReadParameters,
 	async execute(params, context, wrapText = plainText) {
 		const loaded = await loadTimeline(context, params.session, "history_read");

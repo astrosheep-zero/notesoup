@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Type, type Static } from "typebox";
 import { localIso } from "../notes/frontmatter.js";
 import { compareNoteRows, createNotesStore, noteIdentity, type NoteRow, type NotesIdentity } from "../notes/index.js";
-import { projectNamespaces, projectReceipt, type ProjectReceipt } from "../notes/project-namespace.js";
+import { projectReceipt, type ProjectReceipt } from "../notes/project-namespace.js";
 import { gitCommit } from "../dream/git.js";
 import { trySqliteLock } from "../sqlite-lock.js";
 import { failure, success, type Outcome } from "../result.js";
@@ -55,8 +55,7 @@ export function dreamingIdentity(identity: NotesIdentity, state: DreamState): No
 const NOT_DREAMING = "No dream is open; call dream_begin first.";
 
 export const dreamBeginParameters = Type.Object({
-	project: Type.Optional(Type.String({ description: "Project slug to dream over (see `notes_list` with `@projects/*/**`). Omit for the current project." })),
-	cwd: Type.Optional(Type.String({ minLength: 1, description: "Treat this directory's project as the current project (cannot be combined with `project`)." })),
+	cwd: Type.Optional(Type.String({ minLength: 1, description: "Treat this directory's project as current." })),
 }, { additionalProperties: false });
 
 export type DreamBeginData = Snapshot<ListedFile & { last_accessed: string }> & { project: string; baseline: string } & ProjectReceipt;
@@ -69,22 +68,16 @@ function renderBeginData(data: DreamBeginData): string {
 
 export const dreamBegin = {
 	name: "dream_begin", label: "Dream begin",
-	description: "Open a project's notes (`@projects/<project>/**` and its session notes, live and crumpled) for consolidation after recording a Git baseline. Unlocks writes across those notes until `dream_end`.",
+	description: "Open a project's notes and its session notes for consolidation after committing a Git baseline; unlocks writes until `dream_end`.",
 	parameters: dreamBeginParameters,
 	async execute(params: Static<typeof dreamBeginParameters>, context: NotesToolContext, state: DreamState): Promise<Outcome<DreamBeginData>> {
 		if (state.project !== undefined || state.pending !== undefined) {
 			const project = state.project ?? state.pending?.project;
 			return failure("already_dreaming", `Already dreaming over ${project}; call dream_end before opening another project.`);
 		}
-		if (params.project !== undefined && params.cwd !== undefined) {
-			return failure("invalid_params", "Pass either `project` or `cwd`, not both.");
-		}
 		let identity: NotesIdentity;
 		try { identity = notesIdentityForCall(context, params.cwd); } catch (error) { return failureOf(error); }
-		const project = params.project ?? identity.projectKey;
-		if (project !== identity.projectKey && !projectNamespaces(identity.home).some(namespace => namespace.name === project)) {
-			return failure("not_found", `No project named ${JSON.stringify(project)}; notes_list with glob @projects/*/** shows the names.`);
-		}
+		const project = identity.projectKey;
 		const receipt = projectReceipt(identity.home, project);
 		const release = trySqliteLock(join(identity.home, ".dream.lock.sqlite"), 0);
 		if (!release) return failure("already_dreaming", "Another dream is open in this notes home.");
@@ -136,7 +129,7 @@ export type DreamForgetData = ReturnType<typeof noteIdentity>;
 
 export const dreamForget = {
 	name: "dream_forget", label: "Dream forget",
-	description: "Permanently delete a crumpled note in the open dream. Refuses live or readonly notes.",
+	description: "Permanently delete a crumpled note in the open dream.",
 	parameters: dreamForgetParameters,
 	async execute(params: Static<typeof dreamForgetParameters>, identity: NotesIdentity, state: DreamState): Promise<Outcome<DreamForgetData>> {
 		if (state.project === undefined) return failure("not_dreaming", NOT_DREAMING);

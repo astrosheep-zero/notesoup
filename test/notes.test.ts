@@ -468,7 +468,8 @@ test("receipts and list rows show only policy that differs from the path default
 	const ctx = context(session);
 	assert.equal(resultText(await call(captured, "notes_write", { address: "plain.md", content: "body" }, ctx)), "created plain.md");
 	assert.equal(resultText(await call(captured, "notes_write", { address: "pinned.md", content: "body", pinned: true }, ctx)), "created pinned.md | pinned");
-	assert.equal(resultText(await call(captured, "notes_write", { address: "budgeted.md", content: "body", budget: 10 }, ctx)), "created budgeted.md | budget 10");
+	await createNotesStore(notesIdentityFromPi(ctx)).write("budgeted.md", "seed", { budget: 10 });
+	assert.equal(resultText(await call(captured, "notes_write", { address: "budgeted.md", content: "body" }, ctx)), "overwrote budgeted.md | budget 10");
 	assert.equal(resultText(await call(captured, "notes_write", { address: "locked.md", content: "body", readonly: true }, ctx)), "created locked.md | readonly");
 	assert.equal(resultText(await call(captured, "notes_write", { address: "CHEATSHEET.md", content: "body" }, ctx)), "created CHEATSHEET.md | pinned", "the default pin is announced once, without the default budget");
 	assert.equal(resultText(await call(captured, "notes_write", { address: "CHEATSHEET.md", content: "body", pinned: false }, ctx)), "overwrote CHEATSHEET.md | pinned false");
@@ -480,9 +481,9 @@ test("receipts and list rows show only policy that differs from the path default
 	assert.match(listed, /^- budgeted\.md \| budget 10 \| updated /m);
 	assert.match(listed, /^- locked\.md \| readonly \| updated /m);
 	assert.match(listed, /^- CHEATSHEET\.md \| pinned false \| updated /m, "the one pin default that was explicitly turned off is named");
-	assert.doesNotMatch(listed, /budget 4096|readonly false|budget 2048/);
+	assert.doesNotMatch(listed, /budget 8192|readonly false|budget 4096/);
 	const readPlain = resultData<NotesReadData>(await call(captured, "notes_read", { address: "plain.md" }, ctx)).metadata;
-	assert.deepEqual({ pinned: readPlain.pinned, budget: readPlain.budget, readonly: readPlain.readonly }, { pinned: false, budget: 4096, readonly: false }, "read metadata keeps the full effective policy");
+	assert.deepEqual({ pinned: readPlain.pinned, budget: readPlain.budget, readonly: readPlain.readonly }, { pinned: false, budget: 8192, readonly: false }, "read metadata keeps the full effective policy");
 
 	await call(captured, "notes_write", { address: "@project/decision.md", content: "body" }, ctx);
 	const scoped = resultText(await call(captured, "notes_list", { glob: "@project/**" }, ctx));
