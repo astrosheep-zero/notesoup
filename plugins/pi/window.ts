@@ -66,29 +66,39 @@ export function sessionEnabled(branch: readonly SessionEntry[]): boolean | undef
 }
 
 /**
- * Whether pi-souls reports a naked run. Ask the loaded pi-souls extension synchronously first;
- * when it is absent, read the same durable entry it would have consulted.
+ * Whether pi-souls reports a mode (`naked` or restricted `tools` `"none"`/`"rw"`) that disables
+ * notesoup by default. Ask the loaded pi-souls extension synchronously first; when absent,
+ * read its durable entries (`pi-souls:naked`, `pi-souls:tools`).
  */
-export function isNakedSession(
+function isDisabledByPiSouls(
 	pi: { events?: { emit(channel: string, data: unknown): void } },
 	branch: readonly SessionEntry[],
 ): boolean {
-	const query: { branch: readonly SessionEntry[]; naked?: boolean } = { branch };
+	const query: { branch: readonly SessionEntry[]; naked?: boolean; tools?: string | null } = { branch };
 	pi.events?.emit("pi-souls:state", query);
-	if (typeof query.naked === "boolean") return query.naked;
-	for (let i = branch.length - 1; i >= 0; i--) {
-		const entry = branch[i]!;
-		if (entry.type !== "custom" || entry.customType !== "pi-souls:naked") continue;
-		const data = entry.data;
-		if (typeof data !== "object" || data === null) continue;
-		const naked = (data as { naked?: unknown }).naked;
-		if (naked === true) return true;
-		if (naked === false || naked === null) return false;
-	}
-	return false;
+	if (query.naked === true || query.tools === "none" || query.tools === "rw") return true;
+	const checkDurable = (customType: string, disabled: (data: Record<string, unknown>) => boolean | undefined): boolean => {
+		for (let i = branch.length - 1; i >= 0; i--) {
+			const entry = branch[i]!;
+			if (entry.type !== "custom" || entry.customType !== customType) continue;
+			if (typeof entry.data !== "object" || entry.data === null) continue;
+			const result = disabled(entry.data as Record<string, unknown>);
+			if (result !== undefined) return result;
+		}
+		return false;
+	};
+	const nakedDisabled = typeof query.naked === "boolean"
+		? false
+		: checkDurable("pi-souls:naked", (data) => data.naked === true ? true : data.naked === false || data.naked === null ? false : undefined);
+	if (nakedDisabled) return true;
+	return query.tools !== undefined
+		? false
+		: checkDurable("pi-souls:tools", (data) =>
+			data.tools === "none" || data.tools === "rw" ? true
+				: data.tools === null ? false : undefined);
 }
 
-/** Explicit branch choice wins; otherwise the CLI flag and a naked pi-souls run both disable. */
+/** Explicit branch choice wins; otherwise the CLI flag and naked/restricted-tools pi-souls runs disable. */
 export function isNotesoupEnabled(
 	pi: { getFlag?(name: string): unknown; events?: { emit(channel: string, data: unknown): void } },
 	ctx: SessionReader,
@@ -96,7 +106,7 @@ export function isNotesoupEnabled(
 	const branch = ctx.sessionManager.getBranch();
 	const explicit = sessionEnabled(branch);
 	if (explicit !== undefined) return explicit;
-	return pi.getFlag?.("no-notesoup") !== true && !isNakedSession(pi, branch);
+	return pi.getFlag?.("no-notesoup") !== true && !isDisabledByPiSouls(pi, branch);
 }
 
 /** A reset is checkpoint-backed only when its marker directly follows a native compaction. */

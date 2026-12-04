@@ -650,4 +650,27 @@ test("pi-souls naked state disables notesoup, /notesoup on overrides it, and /so
 	assert.match((await runCommand(fallbackCaptured, "notesoup", "", fallbackCtx))[0]?.message ?? "", /notesoup off/, "the naked entry disables on its own");
 	fallback.appendCustomEntry("pi-souls:naked", { naked: false });
 	assert.match((await runCommand(fallbackCaptured, "notesoup", "", fallbackCtx))[0]?.message ?? "", /notesoup on/, "/soul naked off re-enables notesoup when no explicit choice exists");
+
+	// Same contract for pi-souls /soul tools none|rw|reset: live event and durable fallback both disable unless overridden.
+	for (const mode of ["none", "rw"] as const) {
+		const restrictedManager = manager();
+		const restrictedCaptured = makeExtension(restrictedManager);
+		const restrictedCtx = context(restrictedManager);
+		restrictedCaptured.events.on("pi-souls:state", (data) => { (data as { tools?: string | null }).tools = mode; });
+		assert.match((await runCommand(restrictedCaptured, "notesoup", "", restrictedCtx))[0]?.message ?? "", /notesoup off/, `tools=${mode} disables notesoup by default`);
+		assert.match((await runCommand(restrictedCaptured, "notesoup", "on", restrictedCtx))[0]?.message ?? "", /notesoup on/, `/notesoup on overrides tools=${mode}`);
+	}
+	fallback.appendCustomEntry("pi-souls:tools", { version: 1, tools: "rw" });
+	assert.match((await runCommand(fallbackCaptured, "notesoup", "", fallbackCtx))[0]?.message ?? "", /notesoup off/, "durable tools=rw disables notesoup");
+	fallback.appendCustomEntry("pi-souls:tools", { version: 1, tools: "none" });
+	assert.match((await runCommand(fallbackCaptured, "notesoup", "", fallbackCtx))[0]?.message ?? "", /notesoup off/, "durable tools=none disables notesoup");
+	// Live tools: null means pi-souls answered authoritatively (unrestricted), overriding durable fallback.
+	const authoritative = manager();
+	authoritative.appendCustomEntry("pi-souls:tools", { version: 1, tools: "none" });
+	const authoritativeCaptured = makeExtension(authoritative);
+	const authoritativeCtx = context(authoritative);
+	authoritativeCaptured.events.on("pi-souls:state", (data) => { (data as { tools?: string | null }).tools = null; });
+	assert.match((await runCommand(authoritativeCaptured, "notesoup", "", authoritativeCtx))[0]?.message ?? "", /notesoup on/, "live tools=null answers authoritatively");
+	fallback.appendCustomEntry("pi-souls:tools", { version: 1, tools: null });
+	assert.match((await runCommand(fallbackCaptured, "notesoup", "", fallbackCtx))[0]?.message ?? "", /notesoup on/, "/soul tools reset re-enables notesoup");
 });
