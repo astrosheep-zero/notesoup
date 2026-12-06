@@ -154,6 +154,7 @@ function turnEndFacts(overrides: Partial<ResetTurnEndFacts> = {}): ResetTurnEndF
 		queued: false,
 		automaticResetEnabled: true,
 		hardReserveDue: false,
+		hasPendingWork: true,
 		...overrides,
 	};
 }
@@ -861,6 +862,7 @@ test("reset-control: lazy guards preserve overflow policy ordering", () => {
 		get queued() { calls.queued += 1; return false; },
 		get automaticResetEnabled() { calls.automatic += 1; return true; },
 		get hardReserveDue() { calls.hardReserve += 1; return true; },
+		hasPendingWork: true,
 	};
 	reduceResetControl(initialResetControl(), { type: "turn_end", facts });
 	assert.deepEqual(calls, { queued: 1, automatic: 1, hardReserve: 0 }, "overflow checks never consult hard-reserve policy");
@@ -1053,6 +1055,14 @@ test("reset-control: the origin is the empty_brain call, independent of command 
 	assert.equal(boundaryIntent(reduceResetControl(acknowledged, { type: "before_settle", facts: beforeSettleFacts() })).origin, "normal", "a manual close-out the model actually wipes is normal but still stops");
 
 	assert.equal(boundaryIntent(reduceResetControl(initialResetControl(), { type: "turn_end", facts: turnEndFacts({ hardReserveDue: true }) })).origin, "forced", "the hard cutoff happens without a call");
+	assert.equal(reduceResetControl(initialResetControl(), { type: "turn_end", facts: turnEndFacts({ hardReserveDue: true, hasPendingWork: false, deferBetweenTurns: true }) }).effect, "none", "a clean final answer defers rollover in TUI so the last reply stays visible");
+	const quietReset = boundaryIntent(reduceResetControl(initialResetControl(), { type: "turn_end", facts: turnEndFacts({ hardReserveDue: true, hasPendingWork: false, deferBetweenTurns: false }) }));
+	assert.equal(quietReset.origin, "forced");
+	assert.equal(quietReset.betweenTurns, true);
+	assert.equal(quietReset.continueAfterReset, false, "non-TUI between-turns rollover does not wake a ghost turn");
+	const finalizedQuiet = finalizeResetBoundary(quietReset, initialResetControl().request);
+	assert.equal(finalizedQuiet.resumeModel, false);
+	assert.equal(finalizedQuiet.state.stopAfterReset, undefined, "clean between-turns reset installs no tool-followup stop latch");
 	const intent = boundaryIntent(reduceResetControl(acknowledged, { type: "turn_end", facts: turnEndFacts({ hardReserveDue: true }) }));
 	assert.equal(intent.origin, "normal", "an acknowledged call survives the hard cutoff it was armed against");
 	const safety = finalizeResetBoundary(intent, acknowledged.request);

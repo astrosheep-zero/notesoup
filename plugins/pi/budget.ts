@@ -1,9 +1,10 @@
 import { DEFAULT_BOOT_TOOL_NAMES } from "../../src/boot/text.js";
 import { remainingBudget, type ResolvedThresholds } from "../../src/budget/policy.js";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { convertToLlm, defineTool, type ExtensionAPI, type ExtensionContext, type SessionBoundaryDraft, type SettingsManager } from "@earendil-works/pi-coding-agent";
-import { GUIDANCE_TYPE, WARNING_TYPE } from "./entries.js";
+import { GUIDANCE_TYPE, TURNOVER_TRIGGER_TYPE, WARNING_TYPE } from "./entries.js";
 import { estimateContextTokens } from "./estimate.js";
 import { warningContent } from "./text.js";
 import { readThresholdSettings, type ThresholdSettingsResolution } from "./thresholds.js";
@@ -45,17 +46,35 @@ export function registerBudget(
 	const automaticResetEnabled = (ctx: ExtensionContext): boolean => resolvePolicy(ctx).automatic;
 	const hardReserveDue = (ctx: ExtensionContext, preSendMessages?: AgentMessage[]): boolean => {
 		if (!automaticResetEnabled(ctx)) return false;
+		const { reserve } = thresholdsFor(ctx);
+		const remaining = ctx.sessionManager ? remainingTokens(ctx, cap) : null;
 		if (preSendMessages) {
+			if (remaining !== null && remaining <= reserve) return true;
 			const nativeWindow = ctx.model?.contextWindow ?? ctx.getContextUsage()?.contextWindow;
 			if (!nativeWindow || nativeWindow <= 0) return false;
 			const contextWindow = Math.min(nativeWindow, cap ?? Infinity);
-			const { reserve } = thresholdsFor(ctx);
 			const estimate = estimateContextTokens(convertToLlm(preSendMessages));
-			if (estimate.lastUsageIndex !== null && contextWindow - estimate.usageTokens <= reserve) return false;
+			if (remaining !== null) return remaining - estimate.trailingTokens <= reserve;
 			return contextWindow - estimate.tokens <= reserve;
 		}
-		const remaining = remainingTokens(ctx, cap);
-		return remaining !== null && remaining <= thresholdsFor(ctx).reserve;
+		return remaining !== null && remaining <= reserve;
+	};
+	const inputTokensFor = (content: string | Array<TextContent | ImageContent>): number =>
+		estimateContextTokens([{ role: "user", content, timestamp: 0 }]).tokens;
+	const hardReserveDueForInput = (ctx: ExtensionContext, content: string | Array<TextContent | ImageContent>): boolean => {
+		if (!automaticResetEnabled(ctx)) return false;
+		const { reserve } = thresholdsFor(ctx);
+		const remaining = ctx.sessionManager ? remainingTokens(ctx, cap) : null;
+		if (remaining === null) return false;
+		return remaining <= reserve || remaining - inputTokensFor(content) <= reserve;
+	};
+	const fitsInFreshWindow = (ctx: ExtensionContext, content: string | Array<TextContent | ImageContent>): boolean => {
+		const nativeWindow = ctx.model?.contextWindow ?? ctx.getContextUsage()?.contextWindow;
+		if (!nativeWindow || nativeWindow <= 0) return true;
+		const contextWindow = Math.min(nativeWindow, cap ?? Infinity);
+		const { reserve } = thresholdsFor(ctx);
+		const freshBudget = Math.max(0, contextWindow - reserve);
+		return inputTokensFor(content) <= Math.floor(freshBudget / 2);
 	};
 	let pendingGuidance: { windowId: string; content: string } | undefined;
 	let pendingWarning: { windowId: string; content: string } | undefined;
@@ -106,6 +125,8 @@ export function registerBudget(
 		// measured for that request, and persists the same text at its successful turn_end.
 		// Without automatic reset nothing gets cleared, so there is nothing to remind about.
 		if (!automaticResetEnabled(ctx)) return result();
+		const last = event.messages.at(-1);
+		if (last?.role === "custom" && last.customType === TURNOVER_TRIGGER_TYPE) return result();
 		const remaining = remainingTokens(ctx, cap);
 		if (remaining === null) return result();
 		const windowId = currentWindowId(ctx);
@@ -150,6 +171,8 @@ export function registerBudget(
 	return {
 		automaticResetEnabled,
 		hardReserveDue,
+		hardReserveDueForInput,
+		fitsInFreshWindow,
 		consumeTurnEnd,
 		/** The same room before the hard-reserve wipe the model sees; null when usage is unknown. */
 		statusFor: (ctx: ExtensionContext) => ({ remaining: remainingBudget(remainingTokens(ctx, cap), thresholdsFor(ctx).reserve), cap }),

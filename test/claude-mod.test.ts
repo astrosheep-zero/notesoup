@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,8 +10,8 @@ import { dispatch, handleLine, type ClaudeToolResult } from "../plugins/claude/s
 import { DEFAULT_CLAUDE_RESET_MARGIN_TOKENS, resolveClaudeLimits } from "../plugins/claude/src/thresholds.js";
 import { WARNING_RUNWAY_TOKENS } from "../src/budget/constants.js";
 import { MAPS_BLOCK, NOTES_PROTOCOL_OPEN_TAG, PROTOCOL_WIPE_SENTENCE, renderProtocolBlock } from "../src/boot/text.js";
-import { CLAUDE_WARNING_PROMPT } from "../plugins/claude/src/text.js";
-import { COUNTDOWN_LINE, FORCED_CONTINUATIONS, GUIDANCE_CLOSE_TAG, NORMAL_CONTINUATIONS, warningNotice } from "../src/budget/text.js";
+import { CLAUDE_WARNING_PROMPT, claudeCommandWarningContent } from "../plugins/claude/src/text.js";
+import { BETWEEN_TURNS_CONTINUATIONS, COUNTDOWN_LINE, FORCED_CONTINUATIONS, GUIDANCE_CLOSE_TAG, NORMAL_CONTINUATIONS, warningNotice } from "../src/budget/text.js";
 import { createNotesStore } from "../src/notes/index.js";
 import { resolveProjectNamespace } from "../src/notes/project-namespace.js";
 import { notesIdentityFromPi } from "../plugins/pi/notes/adapter.js";
@@ -112,10 +112,24 @@ async function loadHookModule(t: test.TestContext): Promise<{ register: (on: (ev
   }) };
 }
 
+/** Plugin skill names whose bare slash-command aliases collide with $.command.register in Claude Code. */
+function claudePluginOwnedBareCommands(): Set<string> {
+  const manifest = JSON.parse(readFileSync(join(process.cwd(), "plugins/claude/.claude-plugin/plugin.json"), "utf8")) as { name: string };
+  const skillsDir = join(process.cwd(), "plugins/claude/skills");
+  const names = new Set<string>();
+  if (existsSync(skillsDir)) {
+    for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name === manifest.name) names.add(entry.name);
+    }
+  }
+  return names;
+}
+
 /** An engine that answers the hook by running the real helper against a throwaway notes home. */
 function fakeEngine(home: string): { host: HookEngine; registered: HookToolSpec[]; notifications: string[] } {
   const registered: HookToolSpec[] = [];
   const notifications: string[] = [];
+  const reservedCommands = claudePluginOwnedBareCommands();
   return {
     registered,
     notifications,
@@ -123,7 +137,15 @@ function fakeEngine(home: string): { host: HookEngine; registered: HookToolSpec[
       env: { get: async (name) => name === "NOTESOUP_HOME" ? home : undefined },
       session: { id: async () => "hook-session", cwd: async () => home, model: async () => "claude", messages: async () => [], usage: async () => ({ context: {} }), compact: async () => ({ skip: "test default" }) },
       settings: { read: async () => ({}) },
-      command: { run: async () => ({}), register: async (spec) => ({ command: spec.name }) },
+      command: {
+        run: async () => ({}),
+        register: async (spec) => {
+          if (reservedCommands.has(spec.name)) {
+            throw new Error(`notesoup: $.command.register: "/${spec.name}" refused: it is the plugin's /${spec.name}:${spec.name}`);
+          }
+          return { command: spec.name };
+        },
+      },
       clock: { after: () => { throw new Error("test has no pending manual timer") } },
       prompt: { submit: async ({ text }) => ({ text }) },
       tool: { register: async (spec) => { registered.push(structuredClone(spec)); return { tool: `mcp__notesoup__${spec.name}` }; } },
@@ -598,7 +620,7 @@ test("Claude Mod hook delivers the helper's shared text, and marks only a refusa
   const handlers = new Map<string, HookHandler>();
   hooks.register((event, handler) => handlers.set(event, handler));
   await handlers.get("session.start")!(host, { cwd: home, isInteractive: true }, async (event: unknown) => event);
-  assert.deepEqual(registered.map((spec) => spec.name), ["empty_brain", "notes_write", "notes_update", "notes_read", "notes_list", "history_list", "history_search", "history_read"]);
+  assert.deepEqual(registered.map((spec) => spec.name), ["empty_brain", "get_context_remaining", "notes_write", "notes_update", "notes_read", "notes_list", "history_list", "history_search", "history_read"]);
   for (const spec of registered) {
     assert.equal(spec.isDeferred, false, `${spec.name} is available from the start without tool search`);
     assert.ok(spec.description.length > 20);
@@ -695,7 +717,7 @@ test("Claude Mod clears at the shared hard point after successful settlement and
   assert.match(kept[0]!.text, /Previous context window id: claude:hook-session:0/);
   assert.match(kept[0]!.text, /FRESH_NOTES_AT_RESET/);
   assert.doesNotMatch(kept[0]!.text, /OLD_SECRET/);
-  assert.ok(FORCED_CONTINUATIONS.includes(kept[1]!.text), "the handoff comes from the shared forced pool");
+  assert.ok(BETWEEN_TURNS_CONTINUATIONS.includes(kept[1]!.text), "a post-answer hard clear uses the honest between-turns pool");
   assert.equal(compactions, 1, "invalidated tokens cannot immediately reset twice");
   const upstream = { blocks: [{ name: "unrelated", text: "leave this alone" }], sentinel: "kept" };
   assert.deepEqual(await handlers.get("prompt.context")!(host, {}, async () => upstream), upstream, "the retained boot is not injected a second time");
@@ -815,7 +837,7 @@ test("Claude headless warns, automatically resets at the hard point, and support
     await settleHooks();
   }
   assert.equal(attempts, 3);
-  assert.equal(prompts, 3, "one tool continuation and one close-out for each idle alias");
+  assert.equal(prompts, 2, "post-answer auto-reset submits no ghost continuation; only the two idle aliases submit close-outs");
 });
 
 test("Claude Mod keeps its window numbering from a boot written before the tag rename", async (t) => {
@@ -906,7 +928,7 @@ test("Claude Mod manual reset uses one hidden close-out turn, then recovers its 
   assert.equal(command.text, "🥣 Dumping Brain");
   await settleHooks();
   assert.equal(prompts.length, 1, "exactly one hidden normal-model close-out turn, not a summary");
-  assert.equal(prompts[0], CLAUDE_WARNING_PROMPT, "the close-out is the same warning text the automatic path shows");
+  assert.equal(prompts[0], claudeCommandWarningContent(), "the manual close-out uses the command notice without false budget timing");
   assert.equal(compactions, 1);
   assert.equal(kept.length, 2);
   assert.match(kept[0]!.text, /Current context window id: claude:hook-session:1/);
@@ -918,9 +940,11 @@ test("Claude Mod manual reset uses one hidden close-out turn, then recovers its 
   assert.deepEqual(await handlers.get("prompt.context")!(host, {}, async () => ({ blocks: [] })), { blocks: [] }, "reload does not duplicate the already-retained boot");
   await invoke("turn.start");
   await invoke("command.run", { command: "empty" });
+  const busyTool = await invoke("tool.call", { tool: "Read" }) as { context?: string[] };
+  assert.deepEqual(busyTool.context, [claudeCommandWarningContent()], "busy /empty injects its close-out notice into the running turn's tool result");
   await invoke("turn.complete", turnComplete());
   await settleHooks();
-  assert.equal(prompts.length, 1, "a busy manual request reuses the current turn instead of submitting another");
+  assert.equal(prompts.length, 1, "a busy manual request that delivered its notice in-turn reuses the current turn instead of submitting another");
   assert.match(kept[0]!.text, /Current context window id: claude:hook-session:2/);
 });
 
@@ -1151,7 +1175,11 @@ test("Claude Mod skips the warning when thresholds cannot be resolved", async (t
   const home = mkdtempSync(join(tmpdir(), "claude-nolimits-home-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const { host, notifications } = fakeEngine(home);
-  host.process.run = async () => ({ exitCode: 1, stdout: "" });
+  const run = host.process.run;
+  host.process.run = async (argv, init) => {
+    if (init?.stdin && JSON.parse(init.stdin).op === "limits") return { exitCode: 1, stdout: "" };
+    return run(argv, init);
+  };
   const handlers = new Map<string, HookHandler>();
   (await loadHookModule(t)).register((event, handler) => handlers.set(event, handler));
   const invoke = (name: string, e: Record<string, unknown> = {}) => handlers.get(name)!(host, e, async () => ({}));
@@ -1167,10 +1195,10 @@ test("Claude Mod skips the warning when thresholds cannot be resolved", async (t
   assert.equal(notifications.filter((text) => text.includes("Brain size unknown")).length, 1, "one line, not one per turn");
 });
 
-test("Claude skill projections stay byte-identical to canonical shared files", () => {
+test("Claude skill projections stay byte-identical to canonical shared files and never collide with commands", () => {
   assert.deepEqual(
-    readFileSync(join(process.cwd(), "plugins/claude/skills/notesoup/SKILL.md")),
-    readFileSync(join(process.cwd(), "skills/notesoup/SKILL.md")),
+    readFileSync(join(process.cwd(), "plugins/claude/skills/notesoup-guide/SKILL.md")),
+    readFileSync(join(process.cwd(), "skills/notesoup-guide/SKILL.md")),
   );
   assert.deepEqual(
     readFileSync(join(process.cwd(), "plugins/claude/skills/dream/SKILL.md")),
@@ -1180,6 +1208,7 @@ test("Claude skill projections stay byte-identical to canonical shared files", (
     readFileSync(join(process.cwd(), "plugins/claude/playbook.md")),
     readFileSync(join(process.cwd(), "playbook.md")),
   );
+  assert.equal(claudePluginOwnedBareCommands().size, 0, "no plugin skill shares the plugin's own bare slash-command name");
   const skill = readFileSync(join(process.cwd(), "plugins/claude/skills/dream/SKILL.md"), "utf8");
   assert.match(skill, /\.\.\/\.\.\/playbook\.md/);
   assert.doesNotMatch(skill, /Claude.*runner|dream runner/i);
@@ -2006,4 +2035,170 @@ test("Claude history without a documented path refuses honestly and keeps notes 
   assert.equal(notes.isError, undefined);
   const boot = await handlers.get("prompt.context")!(host, {}, async () => ({ blocks: [] })) as { blocks: Array<{ text: string }> };
   assert.match(boot.blocks[0]!.text, /History isn't available.*no main transcript_path/);
+});
+
+test("Claude Mod isolates command registration failures and disarms auto-reset when core tools fail to load", async (t) => {
+  await t.test("command failure keeps all tools registered and logs/toasts loudly", async (t) => {
+    const home = mkdtempSync(join(tmpdir(), "claude-cmd-fail-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const { host, registered, notifications } = fakeEngine(home);
+    const toasts: string[] = [];
+    host.ui!.toast = async (text) => { toasts.push(text); };
+    host.command.register = async (spec) => {
+      throw new Error(`"/${spec.name}" refused`);
+    };
+    const handlers = new Map<string, HookHandler>();
+    (await loadHookModule(t)).register((event, handler) => handlers.set(event, handler));
+    await handlers.get("session.start")!(host, { cwd: home, isInteractive: true }, async () => ({}));
+    assert.equal(registered.length, 9, "every notesoup tool registers even when every slash command fails");
+    for (const cmd of ["/notesoup", "/empty", "/fresh-window"]) {
+      assert.ok(notifications.some((line) => line.includes(cmd) && line.includes("failed")), `log mentions ${cmd}`);
+      assert.ok(toasts.some((line) => line.includes(cmd)), `toast mentions ${cmd}`);
+    }
+  });
+
+  await t.test("core tool failure notifies, keeps native compaction, and never lies in boot or wipes blind", async (t) => {
+    const home = mkdtempSync(join(tmpdir(), "claude-tools-degraded-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const { host, notifications } = fakeEngine(home);
+    const run = host.process.run;
+    host.process.run = async (argv, init) => {
+      if (init?.stdin && JSON.parse(init.stdin).op === "schemas") return { exitCode: 1, stdout: "" };
+      return run(argv, init);
+    };
+    let compactions = 0;
+    host.session.usage = async () => ({ context: { tokens: 190_000, window: 200_000 } });
+    host.command.run = async () => { compactions++; return {}; };
+    const handlers = new Map<string, HookHandler>();
+    (await loadHookModule(t)).register((event, handler) => handlers.set(event, handler));
+    const invoke = (name: string, e: Record<string, unknown> = {}) => handlers.get(name)!(host, e, async () => ({}));
+    await invoke("session.start", { cwd: home, isInteractive: true });
+    assert.ok(notifications.some((line) => line.includes("automatic brain reset disabled")));
+    await invoke("turn.start");
+    await invoke("turn.complete", turnComplete());
+    await settleHooks();
+    assert.equal(compactions, 0, "degraded startup never runs blind automatic reset");
+    const nativeCompact = { messages: [{ role: "user", text: "native summary" }] };
+    assert.deepEqual(
+      await handlers.get("session.compact")!(host, { trigger: "auto" }, async () => nativeCompact),
+      nativeCompact,
+      "auto compaction falls back to Claude's native summary when tools are missing",
+    );
+    const boot = await handlers.get("prompt.context")!(host, {}, async () => ({ blocks: [] })) as { blocks: Array<{ text: string }> };
+    assert.match(boot.blocks[0]!.text, /Notesoup tools failed to load/);
+    assert.doesNotMatch(boot.blocks[0]!.text, /mcp__notesoup__notes_\*/);
+    const emptyReply = await invoke("command.run", { command: "empty", args: "" }) as { text: string };
+    assert.match(emptyReply.text, /Notesoup tools unavailable/);
+    const statusReply = await invoke("command.run", { command: "notesoup", args: "" }) as { text: string };
+    assert.match(statusReply.text, /degraded/);
+  });
+});
+
+test("Claude Mod serves get_context_remaining, rich /notesoup status, and /empty args on idle and busy turns", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "claude-ux-parity-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { host } = fakeEngine(home);
+  let tokens: number | undefined = 100_000;
+  host.session.usage = async () => ({ context: { tokens, window: 200_000 } });
+  const prompts: string[] = [];
+  host.prompt.submit = async ({ text }) => { prompts.push(text); return { text }; };
+  const handlers = new Map<string, HookHandler>();
+  (await loadHookModule(t)).register((event, handler) => handlers.set(event, handler));
+  const invoke = (name: string, e: Record<string, unknown> = {}) => handlers.get(name)!(host, e, async () => ({}));
+  await invoke("classic.SessionStart", { session_id: "hook-session", transcript_path: join(home, "t.jsonl") });
+  await invoke("session.start", { cwd: home, isInteractive: true });
+
+  const rem = await invoke("tool.call", { tool: "mcp__notesoup__get_context_remaining", tool_use_id: "rem-1" }) as { result: string; isError?: boolean };
+  assert.equal(rem.isError, undefined);
+  assert.deepEqual(JSON.parse(rem.result), { remaining_tokens: CLAUDE_200K.reset - 100_000 });
+
+  const subRem = await invoke("tool.call", { tool: "mcp__notesoup__get_context_remaining", tool_use_id: "rem-sub", agentId: "child" }) as { result: string; isError?: boolean };
+  assert.equal(subRem.isError, true);
+
+  const status = await invoke("command.run", { command: "notesoup", args: "" }) as { text: string };
+  assert.match(status.text, /notesoup v/);
+  assert.match(status.text, /cap off/);
+  assert.match(status.text, /58,808 tokens left/);
+  assert.match(status.text, /tools 9\/9/);
+  assert.match(status.text, /history ready/);
+
+  tokens = undefined;
+  const unknownRem = await invoke("tool.call", { tool: "mcp__notesoup__get_context_remaining", tool_use_id: "rem-2" }) as { result: string };
+  assert.deepEqual(JSON.parse(unknownRem.result), { remaining_tokens: null });
+
+  // Idle /empty <args> includes close-out context verbatim.
+  assert.deepEqual(await invoke("command.run", { command: "empty", args: "keep Prefer untouched" }), { text: "🥣 Dumping Brain" });
+  await settleHooks();
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0], claudeCommandWarningContent("/empty keep Prefer untouched"));
+
+  // Busy /empty <args> injects close-out context into the running turn's next tool result once.
+  await invoke("turn.start", { turnId: "t-busy" });
+  await invoke("turn.complete", turnComplete({ turnId: "t-busy", reason: "aborted" }));
+  await invoke("turn.start", { turnId: "t-busy-2" });
+  assert.deepEqual(await invoke("command.run", { command: "empty", args: "save frog findings" }), { text: "🥣 Dumping Brain" });
+  const firstTool = await invoke("tool.call", { tool: "Read" }) as { context?: string[] };
+  assert.deepEqual(firstTool.context, [claudeCommandWarningContent("/empty save frog findings")]);
+  const secondTool = await invoke("tool.call", { tool: "Bash" }) as { context?: string[] };
+  assert.equal(secondTool.context, undefined, "busy close-out notice is delivered once");
+  await invoke("turn.complete", turnComplete({ turnId: "t-busy-2", reason: "aborted" }));
+
+  // Busy /empty <args> when the turn finishes final text with NO further tool calls: runs one close-out turn so notes/args are never dropped.
+  tokens = 50_000;
+  let compactions = 0;
+  host.command.run = async ({ args }) => {
+    compactions++;
+    await nativeCompaction(host, handlers, args);
+    return {};
+  };
+  host.prompt.submit = async ({ text }) => {
+    prompts.push(text);
+    await invoke("turn.start", { turnId: "t-closeout-fallback" });
+    await invoke("turn.complete", turnComplete({ turnId: "t-closeout-fallback" }));
+    return { text };
+  };
+  await invoke("turn.start", { turnId: "t-text-only" });
+  assert.deepEqual(await invoke("command.run", { command: "empty", args: "remember to fix A" }), { text: "🥣 Dumping Brain" });
+  await invoke("turn.complete", turnComplete({ turnId: "t-text-only" }));
+  await settleHooks();
+  assert.equal(prompts.length, 2, "busy /empty without any tool call falls back to one close-out turn instead of dropping args");
+  assert.equal(prompts[1], claudeCommandWarningContent("/empty remember to fix A"));
+  assert.equal(compactions, 1, "close-out turn then commits one reset and stops");
+});
+
+test("Claude post-answer hard clear stays quiet while mid-turn cutoff resumes unfinished work", async (t) => {
+  const { host, invoke, handlers } = await retainedFixture(t);
+  let tokens: number | undefined = CLAUDE_200K.reset;
+  host.session.usage = async () => ({ context: { tokens, window: 200_000 } });
+  const prompts: string[] = [];
+  const continuations: string[] = [];
+  host.prompt.submit = async ({ text }) => { prompts.push(text); return { text }; };
+  host.command.run = async ({ args }) => {
+    const result = await nativeCompaction(host, handlers, args);
+    continuations.push(result.messages![1]!.text);
+    tokens = undefined;
+    return {};
+  };
+
+  // Post-answer hard clear (turn.complete with no turn.step cutoff): clears quietly without waking the model.
+  await invoke("turn.start", { turnId: "post-answer" });
+  await invoke("turn.complete", turnComplete({ turnId: "post-answer" }));
+  await settleHooks();
+  assert.equal(continuations.length, 1);
+  assert.ok(BETWEEN_TURNS_CONTINUATIONS.includes(continuations[0]!), "post-answer clear uses honest between-turns prose");
+  assert.equal(prompts.length, 0, "post-answer clear never submits a ghost continuation turn");
+
+  // Mid-turn cutoff (turn.step): stops the batch and resumes once with forced mid-flight prose.
+  tokens = CLAUDE_200K.reset;
+  await invoke("turn.start", { turnId: "mid-turn" });
+  type Step = ($: HookEngine, e: Record<string, unknown>, next: (e: unknown) => AsyncGenerator<Record<string, unknown>, unknown>) => AsyncGenerator<Record<string, unknown>, unknown>;
+  const step = handlers.get("turn.step")! as unknown as Step;
+  const chunks = [];
+  for await (const chunk of step(host, { turnId: "mid-turn", index: 1 }, async function* () { yield { kind: "text", text: "nope" }; return {}; })) chunks.push(chunk);
+  assert.deepEqual(chunks, [{ kind: "stop", stopReason: "end_turn", usage: null }]);
+  await invoke("turn.complete", turnComplete({ turnId: "mid-turn" }));
+  await settleHooks();
+  assert.equal(continuations.length, 2);
+  assert.ok(FORCED_CONTINUATIONS.includes(continuations[1]!), "mid-turn cutoff keeps urgent forced prose");
+  assert.equal(prompts.length, 1, "mid-turn cutoff continues once to finish the interrupted turn");
 });

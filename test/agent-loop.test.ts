@@ -31,7 +31,7 @@ import { createNotesStore } from "../src/notes/index.js";
 import { agentSlug } from "../plugins/pi/notes/adapter.js";
 import { registerBudget } from "../plugins/pi/budget.js";
 import { estimateContextTokens } from "../plugins/pi/estimate.js";
-import { FORCED_CONTINUATIONS, GUIDANCE_OPEN_TAG, NORMAL_CONTINUATIONS, warningPrompt } from "../src/budget/text.js";
+import { BETWEEN_TURNS_CONTINUATIONS, FORCED_CONTINUATIONS, GUIDANCE_OPEN_TAG, NORMAL_CONTINUATIONS, warningPrompt } from "../src/budget/text.js";
 import { commandWarningContent, PI_PRE_RESET_HINTS } from "../plugins/pi/text.js";
 import { DREAM_NAMESPACE, HISTORY_NAMESPACE, NOTES_NAMESPACE } from "../plugins/pi/tool-result.js";
 
@@ -73,6 +73,7 @@ async function openFixture(options: {
 	sessionDir?: string;
 	sessionManager?: SessionManager;
 	skillPaths?: string[];
+	mode?: "tui" | "rpc" | "json" | "print";
 	seed?: (sessionManager: SessionManager) => void;
 	script: StreamScript;
 	extensionFactory?: ExtensionFactory;
@@ -189,6 +190,7 @@ async function openFixture(options: {
 		return stream;
 	};
 	await session.bindExtensions({
+		mode: options.mode,
 		uiContext: {
 			notify(message: string) {
 				notices.push(message);
@@ -250,7 +252,7 @@ function text(message: AgentContext | undefined): string {
 }
 
 /** `text()` serializes to JSON, so match the reset prose in its escaped form. */
-const CONTINUATION_JSON_LINES = [...NORMAL_CONTINUATIONS, ...FORCED_CONTINUATIONS].map((line) => JSON.stringify(line).slice(1, -1));
+const CONTINUATION_JSON_LINES = [...NORMAL_CONTINUATIONS, ...FORCED_CONTINUATIONS, ...BETWEEN_TURNS_CONTINUATIONS].map((line) => JSON.stringify(line).slice(1, -1));
 
 /** How many distinct reset paragraphs a serialized request carries; one fresh window carries one. */
 function continuationLinesIn(body: string): string[] {
@@ -834,7 +836,7 @@ test("real AgentSession: streaming clear prompt keeps the first request", async 
 	} finally { release(); fixture.close(); }
 });
 
-test("real AgentSession: hard-reserve reset continues without replaying its original text or image, including pre-send oversized input", async () => {
+test("real AgentSession: mid-turn hard-reserve reset continues without replaying its original text or image, including pre-send oversized input", async () => {
 	let fixture!: Fixture;
 	const input = "HARD_RESERVE_IMAGE_INPUT";
 	const oversized = `PRE_SEND_OVERSIZED_${"x".repeat(100_000)}`;
@@ -842,7 +844,7 @@ test("real AgentSession: hard-reserve reset continues without replaying its orig
 	fixture = await openFixture({
 		defaultReserveTokens: 80_000,
 		script: (request, context) => {
-			if (request === 1) return assistant(fixture, [{ type: "text", text: "reserve reached" }], "stop", { usage: usage(80_000) });
+			if (request === 1) return assistant(fixture, [{ type: "toolCall", id: "hr-tool", name: "notes_list", arguments: {} }], "toolUse", { usage: usage(80_000) });
 			if (request === 2) {
 				assertFreshRequest(fixture, 1, input);
 				assert.equal(context.messages.some((message) => message.role === "user" && Array.isArray(message.content) && message.content.some((block) => block.type === "image")), false);
@@ -869,6 +871,126 @@ test("real AgentSession: hard-reserve reset continues without replaying its orig
 		assert.ok(Array.isArray(original.message.content) && original.message.content.some((block) => block.type === "image"), "the original image remains in raw history");
 		const oversizedEntry = branch.find((entry) => entry.type === "message" && entry.message.role === "user" && JSON.stringify(entry.message.content).includes("PRE_SEND_OVERSIZED_"));
 		assert.ok(oversizedEntry?.type === "message" && oversizedEntry.message.role === "user", "the pre-send oversized input remains in raw history");
+	} finally { fixture.close(); }
+});
+
+test("real AgentSession: TUI clean final answer stays visible, rolls over cleanly on next input (including near-reserve pushes and /skill expansion), and preserves oversized pastes in history", async () => {
+	let fixture!: Fixture;
+	const skillDir = mkdtempSync(join(tmpdir(), "notesoup-turnover-skill-"));
+	mkdirSync(join(skillDir, "expand-check"), { recursive: true });
+	writeFileSync(join(skillDir, "expand-check", "SKILL.md"), "---\nname: expand-check\ndescription: verifies skill expansion across turnover\n---\nSKILL_BODY_EXPANDED_TOKEN\n");
+	const image = { type: "image" as const, data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", mimeType: "image/png" };
+	const boundaryPush = `BOUNDARY_PUSH_${"a".repeat(4_000)}`;
+	const oversized = `DEFERRED_OVERSIZED_${"x".repeat(100_000)}`;
+	fixture = await openFixture({
+		mode: "tui",
+		skillPaths: [skillDir],
+		defaultReserveTokens: 80_000,
+		script: (request, context) => {
+			if (request === 1) return assistant(fixture, [{ type: "text", text: "VISIBLE_FINAL_ANSWER" }], "stop", { usage: usage(80_000) });
+			if (request === 2) {
+				assertFreshRequest(fixture, 1, "VISIBLE_FINAL_ANSWER");
+				assert.ok(text(context).includes("NEXT_HUMAN_FOLLOWUP"), "next human prompt reaches the fresh window directly");
+				assert.ok(context.messages.some((message) => message.role === "user" && Array.isArray(message.content) && message.content.some((block) => block.type === "image")), "attached image crosses cleanly");
+				// Just 500 tokens above reserve (remaining = 80_500 > 80_000), so the next ~1k-token message pushes over reserve.
+				return assistant(fixture, [{ type: "text", text: "NEAR_RESERVE_ANSWER" }], "stop", { usage: usage(19_500) });
+			}
+			if (request === 3) {
+				assertFreshRequest(fixture, 2, "NEAR_RESERVE_ANSWER");
+				assert.ok(text(context).includes("BOUNDARY_PUSH_"), "normal message pushing past reserve rolls over cleanly into the fresh window instead of burying itself in history");
+				return assistant(fixture, [{ type: "text", text: "BEFORE_SKILL_ANSWER" }], "stop", { usage: usage(80_000) });
+			}
+			if (request === 4) {
+				assertFreshRequest(fixture, 3, "BEFORE_SKILL_ANSWER");
+				assert.ok(text(context).includes("SKILL_BODY_EXPANDED_TOKEN"), "/skill commands expand cleanly after TUI between-turns turnover");
+				return assistant(fixture, [{ type: "text", text: "AFTER_SKILL_ANSWER" }], "stop", { usage: usage(80_000) });
+			}
+			assert.equal(request, 5, "oversized prompt falls back to pre-send history reset without extra provider call");
+			assertFreshRequest(fixture, 4, "DEFERRED_OVERSIZED_");
+			return assistant(fixture, [{ type: "text", text: "handled oversized from history" }]);
+		},
+	});
+	try {
+		await fixture.session.prompt("FIRST_QUESTION");
+		await fixture.session.waitForIdle();
+		assert.equal(fixture.requests.length, 1, "no ghost continuation after a clean final answer");
+		assert.equal(resetMarkers(fixture).length, 0, "final answer stays visible in TUI instead of wiping immediately");
+		assert.ok(JSON.stringify(fixture.sessionManager.buildSessionProjection().messages).includes("VISIBLE_FINAL_ANSWER"));
+
+		await fixture.session.prompt("NEXT_HUMAN_FOLLOWUP", { images: [image] });
+		await fixture.session.waitForIdle();
+		assert.equal(fixture.requests.length, 2, "turnover costs zero extra provider requests");
+		assert.equal(resetMarkers(fixture).length, 1);
+		const firstMarker = resetMarkers(fixture)[0] as { data: { origin?: string; betweenTurns?: boolean } };
+		assert.equal(firstMarker.data.origin, "forced");
+		assert.equal(firstMarker.data.betweenTurns, true);
+		const continuations = fixture.sessionManager.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === CONTINUATION_TYPE);
+		assert.ok(BETWEEN_TURNS_CONTINUATIONS.includes(String((continuations[0] as { content: unknown }).content)), "between-turns turnover uses the honest between-turns pool");
+		assert.equal(fixture.notices.some((n) => n.includes("overflow") || n.includes("Brain almost full")), false, "clean between-turns rollover does not flash an overflow or warning toast");
+		const userCopies = fixture.sessionManager.getBranch().filter((entry) => entry.type === "message" && entry.message.role === "user" && JSON.stringify(entry.message.content).includes("NEXT_HUMAN_FOLLOWUP"));
+		assert.equal(userCopies.length, 1, "withheld user message is recorded once as a real user entry in the fresh window");
+
+		// Near-reserve boundary push (~1k tokens when remaining is reserve + 500) rotates cleanly instead of tripping pre-send overflow.
+		await fixture.session.prompt(boundaryPush);
+		await fixture.session.waitForIdle();
+		assert.equal(fixture.requests.length, 3);
+		assert.equal(resetMarkers(fixture).length, 2);
+		assert.equal((resetMarkers(fixture)[1] as { data: { betweenTurns?: boolean } }).data.betweenTurns, true);
+		assert.equal(fixture.notices.some((n) => n.includes("overflow")), false);
+
+		// /skill command right after a full window preserves template/skill expansion.
+		await fixture.session.prompt("/skill:expand-check");
+		await fixture.session.waitForIdle();
+		assert.equal(fixture.requests.length, 4);
+		assert.equal(resetMarkers(fixture).length, 3);
+		assert.equal(fixture.notices.some((n) => n.includes("overflow")), false);
+
+		// Oversized prompt falls back to pre-send history reset.
+		await fixture.session.prompt(oversized);
+		await fixture.session.waitForIdle();
+		assert.equal(fixture.requests.length, 5);
+		assert.equal(resetMarkers(fixture).length, 4);
+		const oversizedEntry = fixture.sessionManager.getBranch().find((entry) => entry.type === "message" && entry.message.role === "user" && JSON.stringify(entry.message.content).includes("DEFERRED_OVERSIZED_"));
+		assert.ok(oversizedEntry, "oversized follow-up is preserved in raw history rather than carried verbatim into the fresh window");
+	} finally {
+		fixture.close();
+		rmSync(skillDir, { recursive: true, force: true });
+	}
+});
+
+test("real AgentSession: RPC clean final answer rotates quietly at turn_end without breaking prompt disposition or splitting agent_settled", async () => {
+	let fixture!: Fixture;
+	fixture = await openFixture({
+		mode: "rpc",
+		defaultReserveTokens: 80_000,
+		script: (request, context) => {
+			if (request === 1) return assistant(fixture, [{ type: "text", text: "RPC_FIRST_ANSWER" }], "stop", { usage: usage(80_000) });
+			assert.equal(request, 2);
+			assertFreshRequest(fixture, 1, "RPC_FIRST_ANSWER");
+			assert.ok(text(context).includes("RPC_SECOND_QUESTION"));
+			return assistant(fixture, [{ type: "text", text: "RPC_SECOND_ANSWER" }]);
+		},
+	});
+	try {
+		await fixture.session.prompt("RPC_FIRST_QUESTION", { source: "rpc" });
+		assert.equal(fixture.requests.length, 1, "no ghost continuation after clean final answer in RPC");
+		assert.equal(resetMarkers(fixture).length, 1, "non-TUI mode rotates quietly right at turn_end");
+		const marker = resetMarkers(fixture)[0] as { data: { origin?: string; betweenTurns?: boolean } };
+		assert.equal(marker.data.origin, "forced");
+		assert.equal(marker.data.betweenTurns, true);
+		const continuations = fixture.sessionManager.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === CONTINUATION_TYPE);
+		assert.ok(BETWEEN_TURNS_CONTINUATIONS.includes(String((continuations[0] as { content: unknown }).content)));
+		assert.equal(fixture.notices.some((n) => n.includes("overflow")), false, "quiet between-turns rotation does not flash overflow");
+
+		const settledBefore = fixture.events.filter((e) => e.type === "agent_settled").length;
+		let disposition: string | undefined;
+		await fixture.session.prompt("RPC_SECOND_QUESTION", {
+			source: "rpc",
+			preflightResult: (value) => { disposition = value; },
+		});
+		assert.equal(disposition, "started", "next RPC prompt starts directly without input interception");
+		assert.equal(fixture.requests.length, 2, "await session.prompt resolves only after the assistant replies");
+		assert.equal(fixture.events.filter((e) => e.type === "agent_settled").length - settledBefore, 1, "exactly one agent_settled for the second RPC turn");
 	} finally { fixture.close(); }
 });
 
@@ -1380,7 +1502,7 @@ test("real AgentSession: new input queued while a forced reset commits is delive
 			},
 			script: (request) => {
 				if (request === 1) return boundaryEvent === "turn_end"
-					? assistant(fixture, [{ type: "text", text: "reserve reached" }], "stop", { usage: usage(80_000) })
+					? assistant(fixture, [{ type: "toolCall", id: "hr-queue", name: "notes_list", arguments: {} }], "toolUse", { usage: usage(80_000) })
 					: assistant(fixture, [], "error", { errorMessage: "Prompt too long: context exceeds maximum context length" });
 				return assistant(fixture, [{ type: "text", text: "new input handled" }]);
 			},
@@ -1551,36 +1673,70 @@ test("real AgentSession: overflow and recoverable length continue once without r
 	}
 });
 
-test("real AgentSession: a smaller-model overflow continues on that model without replaying submitted input", async () => {
-	let fixture!: Fixture;
-	fixture = await openFixture({
-		contextWindow: 200_000,
-		script: (request, context) => {
-			if (request === 1) return assistant(fixture, [{ type: "text", text: "LARGE_MODEL_HISTORY" }], "stop", { usage: usage(150_000) });
-			if (request === 2) return assistant(fixture, [], "error", { errorMessage: "Prompt too long: context exceeds maximum context length" });
-			assert.equal(request, 3);
-			assert.equal(text(context).includes("CONTINUE_AFTER_MODEL_SWITCH"), false);
-			return assistant(fixture, [{ type: "text", text: "continued on smaller model" }]);
-		},
-	});
-	try {
-		await fixture.session.prompt("LARGE_MODEL_TASK");
-		await fixture.session.waitForIdle();
-		assert.equal(resetMarkers(fixture).length, 0, "150k fits the original model's reserve");
-		const smaller = { ...fixture.model, id: `${fixture.model.id}-small`, contextWindow: 100_000 };
-		fixture.model = smaller;
-		await fixture.session.setModel(smaller, { persist: false });
-		await fixture.session.prompt("CONTINUE_AFTER_MODEL_SWITCH");
-		await fixture.session.waitForIdle();
-		assert.equal(resetMarkers(fixture).length, 1, "model downgrade overflow commits one reset");
-		assert.equal(fixture.requests.length, 3, "one failed small-model request and one recovery request");
-		assert.equal(fixture.session.model?.id, smaller.id, "recovery stays on the selected model");
-		assertFreshRequest(fixture, 2, "LARGE_MODEL_HISTORY");
-		assertFreshRequest(fixture, 2, "CONTINUE_AFTER_MODEL_SWITCH");
-		assert.ok(FORCED_CONTINUATIONS.some((line) => text(fixture.requests[2]!).includes(JSON.stringify(line).slice(1, -1))), "recovery uses the forced continuation");
-		assert.ok(fixture.sessionManager.getBranch().some((entry) => entry.type === "message" && JSON.stringify(entry.message).includes("CONTINUE_AFTER_MODEL_SWITCH")), "the latest user request survives in raw history");
-	} finally {
-		fixture.close();
+test("real AgentSession: a smaller-model downgrade rolls over proactively, and passive smaller-model overflow recovers without replaying submitted input", async () => {
+	// (a) In TUI, downgrading to a smaller model whose window is already below persisted usage rolls over cleanly between turns before hitting the provider.
+	{
+		let fixture!: Fixture;
+		fixture = await openFixture({
+			mode: "tui",
+			contextWindow: 200_000,
+			script: (request, context) => {
+				if (request === 1) return assistant(fixture, [{ type: "text", text: "LARGE_MODEL_HISTORY" }], "stop", { usage: usage(150_000) });
+				assert.equal(request, 2, "proactive rollover avoids a doomed overflow request on the smaller model");
+				assertFreshRequest(fixture, 1, "LARGE_MODEL_HISTORY");
+				assert.ok(text(context).includes("CONTINUE_AFTER_MODEL_SWITCH"), "withheld user message reaches the fresh smaller-model window directly");
+				return assistant(fixture, [{ type: "text", text: "continued on smaller model" }]);
+			},
+		});
+		try {
+			await fixture.session.prompt("LARGE_MODEL_TASK");
+			await fixture.session.waitForIdle();
+			assert.equal(resetMarkers(fixture).length, 0, "150k fits the original model's reserve");
+			const smaller = { ...fixture.model, id: `${fixture.model.id}-small`, contextWindow: 100_000 };
+			fixture.model = smaller;
+			await fixture.session.setModel(smaller, { persist: false });
+			await fixture.session.prompt("CONTINUE_AFTER_MODEL_SWITCH");
+			await fixture.session.waitForIdle();
+			assert.equal(resetMarkers(fixture).length, 1, "model downgrade triggers one clean between-turns rollover");
+			assert.equal(fixture.requests.length, 2);
+			assert.equal(fixture.session.model?.id, smaller.id, "rollover stays on the selected model");
+		} finally {
+			fixture.close();
+		}
+	}
+
+	// (b) When usage still appears below the smaller model's nominal reserve, a real provider overflow recovers without replaying submitted input.
+	{
+		let fixture!: Fixture;
+		fixture = await openFixture({
+			contextWindow: 200_000,
+			script: (request, context) => {
+				if (request === 1) return assistant(fixture, [{ type: "text", text: "LARGE_MODEL_HISTORY" }], "stop", { usage: usage(50_000) });
+				if (request === 2) return assistant(fixture, [], "error", { errorMessage: "Prompt too long: context exceeds maximum context length" });
+				assert.equal(request, 3);
+				assert.equal(text(context).includes("CONTINUE_AFTER_MODEL_SWITCH"), false);
+				return assistant(fixture, [{ type: "text", text: "continued on smaller model" }]);
+			},
+		});
+		try {
+			await fixture.session.prompt("LARGE_MODEL_TASK");
+			await fixture.session.waitForIdle();
+			assert.equal(resetMarkers(fixture).length, 0);
+			const smaller = { ...fixture.model, id: `${fixture.model.id}-small`, contextWindow: 100_000 };
+			fixture.model = smaller;
+			await fixture.session.setModel(smaller, { persist: false });
+			await fixture.session.prompt("CONTINUE_AFTER_MODEL_SWITCH");
+			await fixture.session.waitForIdle();
+			assert.equal(resetMarkers(fixture).length, 1, "passive model downgrade overflow commits one reset");
+			assert.equal(fixture.requests.length, 3, "one failed small-model request and one recovery request");
+			assert.equal(fixture.session.model?.id, smaller.id, "recovery stays on the selected model");
+			assertFreshRequest(fixture, 2, "LARGE_MODEL_HISTORY");
+			assertFreshRequest(fixture, 2, "CONTINUE_AFTER_MODEL_SWITCH");
+			assert.ok(FORCED_CONTINUATIONS.some((line) => text(fixture.requests[2]!).includes(JSON.stringify(line).slice(1, -1))), "recovery uses the forced continuation");
+			assert.ok(fixture.sessionManager.getBranch().some((entry) => entry.type === "message" && JSON.stringify(entry.message).includes("CONTINUE_AFTER_MODEL_SWITCH")), "the latest user request survives in raw history");
+		} finally {
+			fixture.close();
+		}
 	}
 });
 
@@ -1598,9 +1754,11 @@ test("real AgentSession: concurrent trusted projects keep reserve and automatic 
 	let modelInvalidated!: Fixture;
 	let sessionInvalidated!: Fixture;
 	const script = (fixture: () => Fixture, highUsage: { next: boolean }) => () => {
-		const response = assistant(fixture(), [{ type: "text", text: "policy isolation response" }], "stop", { usage: usage(highUsage.next ? 85_000 : 100) });
+		const isHigh = highUsage.next;
 		highUsage.next = false;
-		return response;
+		return isHigh
+			? assistant(fixture(), [{ type: "toolCall", id: "policy-probe", name: "notes_list", arguments: {} }], "toolUse", { usage: usage(85_000) })
+			: assistant(fixture(), [{ type: "text", text: "policy isolation response" }], "stop", { usage: usage(100) });
 	};
 	const automaticUsage = { next: true };
 	const modelUsage = { next: true };
@@ -1747,7 +1905,6 @@ test("real AgentSession: injected settings managers own live policy and ignore c
 		await first.session.waitForIdle();
 		assert.equal(resetMarkers(first).length, 1, "live enablement and a lower reserve apply on the next turn");
 
-		firstHighUsage.next = true;
 		firstManager.applyOverrides({ compaction: { reserveTokens: 80_000 } });
 		await first.session.prompt("INJECTED_LIVE_HIGH_RESERVE");
 		await first.session.waitForIdle();
@@ -2002,7 +2159,7 @@ test("real AgentSession: /notesoup off strips teaching, skills and tools, surviv
 				assert.equal(system?.sections?.notesoup_tools, undefined, "the tool directory section is stripped while off");
 				const skills = system?.sections?.skills ?? "";
 				assert.ok(skills.includes("<name>keep-skill</name>"), "a non-notesoup skill survives");
-				assert.equal(skills.includes("<name>notesoup</name>"), false, "notesoup skill is stripped");
+				assert.equal(skills.includes("<name>notesoup-guide</name>"), false, "notesoup-guide skill is stripped");
 				assert.equal(skills.includes("<name>dream</name>"), false, "notesoup dream skill is stripped");
 				assert.deepEqual(getCurrentTools(context.messages), [], "all 12 notesoup tools leave the projection");
 				for (const type of [BOOT_TYPE, MARKER_TYPE, GUIDANCE_TYPE, WARNING_TYPE, CONTINUATION_TYPE, RESET_LAST_WORD_TYPE, MANUAL_WIPE_TYPE]) {

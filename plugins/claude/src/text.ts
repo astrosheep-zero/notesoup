@@ -1,10 +1,23 @@
-import { warningNotice } from "../../../src/budget/text.js";
+import { COUNTDOWN_LINE, GUIDANCE_CLOSE_TAG, GUIDANCE_OPEN_TAG, WARNING_BODY, WARNING_CALL, warningNotice } from "../../../src/budget/text.js";
 
 /** Claude's boot says history is missing rather than naming tools it cannot serve. */
 export const CLAUDE_HISTORY_UNAVAILABLE_SENTENCE = "History isn't available in this Claude session: no main transcript_path was supplied. Keep essential state in notes; don't pretend those notes are the missing transcript.";
 
 /** The same notice as Pi; empty_brain's result explains Claude's deferred reset. */
 export const CLAUDE_WARNING_PROMPT = warningNotice();
+
+/** Manual close-out notices omit budget timing and never claim Claude's chat view is erased. */
+export const CLAUDE_COMMAND_NOTICE = {
+	prompted: "The human ran /empty. Save your notes now and call `empty_brain` immediately. The command below is context for your notes, not a task for the fresh window.",
+	bare: "The human ran /empty. Save your notes now and call `empty_brain` immediately.",
+};
+
+export const CLAUDE_COMMAND_PROMPTED_HEAD = `${GUIDANCE_OPEN_TAG}\n${CLAUDE_COMMAND_NOTICE.prompted}\n${WARNING_BODY}\n${WARNING_CALL}\n${COUNTDOWN_LINE}\n${GUIDANCE_CLOSE_TAG}`;
+
+export function claudeCommandWarningContent(commandLine?: string): string {
+	if (commandLine) return `${CLAUDE_COMMAND_PROMPTED_HEAD}\n${commandLine}`;
+	return `${GUIDANCE_OPEN_TAG}\n${CLAUDE_COMMAND_NOTICE.bare}\n${WARNING_BODY}\n${WARNING_CALL}\n${COUNTDOWN_LINE}\n${GUIDANCE_CLOSE_TAG}`;
+}
 
 export const CLAUDE_HISTORY_UNKNOWN_WINDOW = "Claude history cannot determine the current window ordinal across a missing ancestor; restore the ancestry or use a retained notesoup boot to re-anchor it.";
 export function claudeHistoryUnconfirmedSeq(seq: number): string {

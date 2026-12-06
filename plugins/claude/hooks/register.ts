@@ -13,13 +13,19 @@ type HistorySource = { sessionId: string; transcriptPath: string; headUuid?: str
 type Engine = Pick<EngineInterface, "process" | "session" | "ui" | "prompt" | "env" | "settings" | "command">
 /** The measured context, as much of it as the engine reported. */
 type ContextUsage = { tokens?: number; window?: number; percent?: number }
-/** Shared reset prose, fetched once per session so Pi and Claude cannot drift apart. */
-type SharedTexts = { warning?: string; historyUnavailableSentence?: string }
+/** Shared reset prose and version, fetched once per session so Pi and Claude cannot drift apart. */
+type SharedTexts = { version?: string; warning?: string; commandBare?: string; commandPrompted?: string; historyUnavailableSentence?: string }
+type ToolsHealth = { started: boolean; notes: number; history: number; wipe: boolean; remaining: boolean; degraded?: string }
 type ClaudeLimits = {
   source: string; autoCompact: boolean; unit: "tokens" | "percent"
   native: number; reset: number; warn: number; resetMargin: number; warningRunway: number
 }
-type ResetRequest = { tool?: { lastWord?: string }; resume: boolean }
+type ResetRequest = {
+  tool?: { lastWord?: string }
+  command?: { name: string; args?: string; warned: boolean }
+  resume: boolean
+  betweenTurns: boolean
+}
 /** Request: until consumed/cancelled. Cutoff: one turn, even after auto consumes the request.
  * Commit lives separately in ResetState: one native command attempt, proved by kept rows. */
 class ResetFlow {
@@ -29,21 +35,27 @@ class ResetFlow {
   pendingInputTurnId?: string
   running = false
 
-  requestReset(tool?: { lastWord?: string; terminate: boolean }): boolean {
+  requestReset(tool?: { lastWord?: string; terminate: boolean }, command?: { name: string; args?: string }): boolean {
     const first = tool ? this.request?.tool === undefined : this.request === undefined
-    const request = this.request ??= { resume: true }
+    const request = this.request ??= { resume: true, betweenTurns: false }
     if (tool) {
       if (first) {
         request.tool = { lastWord: tool.lastWord }
         request.resume &&= !tool.terminate
+        request.betweenTurns = false
       }
       this.cutoffTurnId = this.turnId
-    } else request.resume = false
+    } else {
+      request.resume = false
+      request.betweenTurns = false
+      if (command && !request.command) request.command = { name: command.name, args: command.args, warned: false }
+    }
     return first
   }
-  requestAutomatic() {
-    this.request ??= { resume: true }
-    this.cutoffTurnId = this.turnId
+  /** Automatic budget reset: mid-turn cutoff resumes unfinished work; post-answer settlement waits for the human. */
+  requestAutomatic(resume: boolean) {
+    if (!this.request) this.request = { resume, betweenTurns: !resume }
+    if (resume) this.cutoffTurnId = this.turnId
   }
   input(turnId?: string) {
     if (turnId !== undefined) this.pendingInputTurnId = turnId
@@ -89,7 +101,7 @@ class ResetFlow {
 type ResetState = {
   identity?: Identity; history?: HistorySource; historyWindowHead?: string; generation: number; window: number; disabled: boolean; flow: ResetFlow
   headless: boolean; usageFailureLogged: boolean; commit?: { instructions: string; boot?: string; boundary: boolean; resolve: (kept: boolean) => void }; retainedBoot?: string
-  continuation?: { window: number; text: string }
+  continuation?: { window: number; origin: "normal" | "forced"; betweenTurns: boolean; text: string }
   compactDisabled: boolean; limitsFailureLogged: boolean; limitsAttempts: number; limitsKey?: string
   capTokens?: number; limits?: ClaudeLimits; warnedWindow?: number; warningPending?: number; texts?: SharedTexts; settingsFailureLogged: boolean
 }
@@ -105,22 +117,23 @@ const RESET_INSTRUCTIONS = "notesoup: reset to a fresh notes-only context window
 const BOOT_TOOLS = {
   notes: `${PREFIX}notes_*`, notesList: `${PREFIX}notes_list`,
   history: "history_* (unavailable: no main transcript_path)",
-  remaining: "get_context_remaining (unavailable in Claude)", wipe: `${PREFIX}empty_brain`,
+  remaining: `${PREFIX}get_context_remaining`, wipe: `${PREFIX}empty_brain`,
 }
 
-/** Bind the shared protocol to the registered Claude tools. */
-async function buildBoot($: Engine, identity: Identity, window: number, texts?: SharedTexts, history?: HistorySource) {
-  const available = history?.sessionId === identity.sessionId
-  const tools = { ...BOOT_TOOLS, ...(available ? { history: `${PREFIX}history_*` } : { historySentence: texts?.historyUnavailableSentence }) }
+/** Bind the shared protocol to the tools actually registered in this Claude session. */
+async function buildBoot($: Engine, identity: Identity, window: number, texts?: SharedTexts, history?: HistorySource, health?: ToolsHealth) {
+  const historyAvailable = history?.sessionId === identity.sessionId && (!health?.started || health.history > 0)
+  const remaining = health?.started && !health.remaining ? "get_context_remaining (unavailable)" : BOOT_TOOLS.remaining
+  const tools = { ...BOOT_TOOLS, remaining, ...(historyAvailable ? { history: `${PREFIX}history_*` } : { historySentence: texts?.historyUnavailableSentence }) }
   return run($, { op: "boot", identity, window, tools })
 }
 /** The notes-only reset shape, shared by our own reset and Claude's native auto compaction. */
 type ResetMessages = { boot: string; messages: Array<{ role: "user"; text: string; toolUses: [] }> }
-async function resetMessages($: Engine, state: ResetState, identity: Identity): Promise<ResetMessages | { skip: string }> {
+async function resetMessages($: Engine, state: ResetState, identity: Identity, health?: ToolsHealth): Promise<ResetMessages | { skip: string }> {
   const generation = state.generation
   const texts = await loadTexts($, state)
   if (texts === undefined) return { skip: "reset text didn't load" }
-  const boot = await buildBoot($, identity, state.window + 1, texts, state.history)
+  const boot = await buildBoot($, identity, state.window + 1, texts, state.history, health)
   if (generation !== state.generation) return { skip: "session changed while building the notes boot" }
   if (!boot.ok) return { skip: `notes didn't load: ${boot.error}` }
   const continuation = await continuationFor($, state)
@@ -141,9 +154,16 @@ function sharedTextsOf(value: unknown): SharedTexts | undefined {
   if (typeof value !== "object" || value === null) return undefined
   const row = value as Record<string, unknown>
   const texts: SharedTexts = {}
+  if (typeof row.version === "string" && row.version.length > 0) texts.version = row.version
   if (typeof row.warning === "string" && row.warning.length > 0) texts.warning = row.warning
+  if (typeof row.commandBare === "string" && row.commandBare.length > 0) texts.commandBare = row.commandBare
+  if (typeof row.commandPrompted === "string" && row.commandPrompted.length > 0) texts.commandPrompted = row.commandPrompted
   if (typeof row.historyUnavailableSentence === "string" && row.historyUnavailableSentence.length > 0) texts.historyUnavailableSentence = row.historyUnavailableSentence
   return Object.keys(texts).length > 0 ? texts : undefined
+}
+function commandCloseoutText(texts: SharedTexts | undefined, command?: { name: string; args?: string }): string | undefined {
+  if (command?.args) return texts?.commandPrompted ? `${texts.commandPrompted}\n/${command.name} ${command.args}` : undefined
+  return texts?.commandBare ?? texts?.warning
 }
 /** The helper's resolved points, accepted only when every number is a real number. */
 function limitsShape(value: unknown): ClaudeLimits | undefined {
@@ -244,9 +264,18 @@ function measuredValue(limits: ClaudeLimits, usage: ContextUsage): number | unde
   if (usage.tokens !== undefined) return usage.tokens
   return usage.percent !== undefined && usage.window !== undefined && usage.window > 0 ? (usage.percent / 100) * usage.window : undefined
 }
+/** Remaining tokens before the hard-reset line (reaches zero at reset); null when unknown. */
+function remainingTokensFor(limits: ClaudeLimits | undefined, usage: ContextUsage | undefined): number | null {
+  if (!limits || !usage) return null
+  const measured = measuredValue(limits, usage)
+  if (measured === undefined) return null
+  if (limits.unit === "tokens") return Math.max(0, Math.floor(limits.reset - measured))
+  if (usage.window !== undefined && usage.window > 0) return Math.max(0, Math.floor(((limits.reset - measured) / 100) * usage.window))
+  return null
+}
 /** The warning and hard clear share one policy; only a safe main-loop boundary acts on it. */
-async function hardResetDue($: Engine, state: ResetState): Promise<boolean> {
-  if (state.disabled || state.compactDisabled || !state.identity || state.commit) return false
+async function hardResetDue($: Engine, state: ResetState, health: ToolsHealth): Promise<boolean> {
+  if (state.disabled || state.compactDisabled || health.degraded || !state.identity || state.commit) return false
   const generation = state.generation, window = state.window, cap = state.capTokens
   const usage = await contextUsage($, state)
   if (generation !== state.generation || usage === undefined) return false
@@ -256,8 +285,8 @@ async function hardResetDue($: Engine, state: ResetState): Promise<boolean> {
   return measured !== undefined && measured >= limits.reset
 }
 
-/** Runtime-only capacity; never writes Claude's settings or its process environment. */
-async function capCommand($: Engine, state: ResetState, args: string): Promise<{ text: string }> {
+/** Runtime-only capacity and health readout; never writes Claude's settings or process environment. */
+async function capCommand($: Engine, state: ResetState, health: ToolsHealth, args: string): Promise<{ text: string }> {
   if (!await refreshIdentity($, state)) return { text: "🥣 Different brain now · try /notesoup again" }
   const parts = args.trim().toLowerCase().split(/\s+/)
   if (parts[0] !== "" && (parts[0] !== "cap" || parts.length > 2)) return { text: "Usage: /notesoup cap [100k|1m|tokens|off]" }
@@ -272,7 +301,24 @@ async function capCommand($: Engine, state: ResetState, args: string): Promise<{
     if (cap !== null && (typeof cap !== "number" || !Number.isSafeInteger(cap) || cap <= 0)) return { text: "🥣 Invalid cap from helper" }
     state.capTokens = cap ?? undefined
   }
-  return { text: `🥣 notesoup · cap ${state.capTokens === undefined ? "off" : state.capTokens.toLocaleString("en-US")} · current session only` }
+  const texts = await loadTexts($, state)
+  const label = texts?.version ? `notesoup v${texts.version}` : "notesoup"
+  const capText = `cap ${state.capTokens === undefined ? "off" : state.capTokens.toLocaleString("en-US")}`
+  const fields = [label, capText]
+  if (health.degraded) {
+    fields.push(`degraded (${health.degraded})`)
+  } else {
+    const usage = await contextUsage($, state)
+    const limits = usage ? await limitsOf($, state, usage) : undefined
+    const remaining = remainingTokensFor(limits, usage)
+    if (remaining !== null) fields.push(`${remaining.toLocaleString("en-US")} tokens left`)
+    if (health.started) {
+      const total = (health.wipe ? 1 : 0) + (health.remaining ? 1 : 0) + health.notes + health.history
+      fields.push(`tools ${total}/9`)
+    }
+    fields.push(state.history?.sessionId === state.identity?.sessionId ? "history ready" : "history unavailable")
+  }
+  return { text: `🥣 ${fields.join(" · ")} · current session only` }
 }
 
 /** The shared reset prose: one helper round trip per session, retried until it lands. */
@@ -288,18 +334,24 @@ async function loadTexts($: Engine, state: ResetState): Promise<SharedTexts | un
 }
 /** One draw per reset artifact, reused on retry; only a real tool request is voluntary. */
 async function continuationFor($: Engine, state: ResetState): Promise<string | undefined> {
-  if (state.continuation?.window === state.window) return state.continuation.text
+  const origin: "normal" | "forced" = state.flow.request?.tool ? "normal" : "forced"
+  const betweenTurns = origin === "forced" && state.flow.request?.betweenTurns === true
+  const cached = state.continuation
+  if (cached && cached.window === state.window && cached.origin === origin && cached.betweenTurns === betweenTurns) return cached.text
   const generation = state.generation
-  const response = await run($, { op: "continuation", origin: state.flow.request?.tool ? "normal" : "forced" })
+  const response = await run($, { op: "continuation", origin, ...(betweenTurns ? { betweenTurns: true } : {}) })
   if (generation !== state.generation) return undefined
   const result = response.ok ? response.result : undefined
   const text = typeof result === "object" && result !== null ? (result as { text?: unknown }).text : undefined
   if (typeof text !== "string" || text.length === 0) return undefined
-  state.continuation = { window: state.window, text }
+  state.continuation = { window: state.window, origin, betweenTurns, text }
   return text
 }
 function log($: Engine, text: string) {
   try { $.ui.log(`🥣 ${text}`) } catch { /* UI must not break a turn or reset. */ }
+}
+async function toast($: Engine, text: string) {
+  try { await $.ui.toast(text) } catch { /* Notification failure must not break a turn or startup. */ }
 }
 /** A rejected call's reason, one line, bounded: the caller reads it, not a stack. */
 function describeFailure(error: unknown): string {
@@ -401,6 +453,7 @@ export function register(on: On) {
   const resetSignal: ResetSignal = {}
   const state: ResetState = { generation: 0, window: 0, disabled: false, flow: new ResetFlow(), headless: false, usageFailureLogged: false, compactDisabled: false, limitsFailureLogged: false, limitsAttempts: 0, settingsFailureLogged: false }
   const registered = new Set<string>()
+  const health: ToolsHealth = { started: false, notes: 0, history: 0, wipe: false, remaining: false }
   let keepMemory = false
   // Classic SessionStart precedes typed session.start and startup appends. Keep this binding
   // across forgetSession; re-key it only against the actual session id, never a guessed path.
@@ -437,9 +490,13 @@ export function register(on: On) {
   })
   on("session.start", async ($, e, next) => {
     forgetSession(state)
+    registered.clear()
+    health.started = false
+    health.notes = health.history = 0
+    health.wipe = health.remaining = false
+    health.degraded = undefined
     state.disabled = envFlag(await $.env.get("NOTESOUP_DISABLED").catch(() => undefined))
     if (state.disabled) {
-      registered.clear()
       log($, NOTESOUP_DISABLED)
       return next(e)
     }
@@ -449,24 +506,74 @@ export function register(on: On) {
     // Compaction is the capability explicit resets and budget warnings depend on.
     state.compactDisabled = envFlag(await $.env.get("DISABLE_COMPACT").catch(() => undefined))
     if (state.compactDisabled) log($, COMPACT_DISABLED)
-    registered.clear()
     await loadTexts($, state)
-    armReset($, state, resetSignal)
-    await $.command.register({ name: "notesoup", description: "Show or cap the notesoup context capacity: cap [100k|1m|tokens|off]", immediate: true })
-    await $.command.register({ name: "empty", description: "Reset context to a fresh notes-only window", immediate: true })
-    await $.command.register({ name: "fresh-window", description: "Reset context to a fresh notes-only window", immediate: true })
-    const wipe = await $.tool.register({
-      name: "empty_brain",
-      description: "Clear your in-context memory and start a fresh context window. Your session, notes, and history survive. Pass `last_word` to stick a tiny note on your forehead for after the wipe.",
-      inputSchema: { type: "object", properties: { last_word: { type: "string", description: "A tiny sticky note (at most 300 characters), slapped on your forehead after the wipe." }, terminate: { type: "boolean", description: "Stop after the wipe.", default: false } }, additionalProperties: false },
-      isDeferred: false,
-    } satisfies ToolSpec)
-    registered.add(wipe.tool)
+    health.started = true
+    // Register tools before slash commands and isolate every failure: a broken command must
+    // never take down tools, and missing core tools must disarm automatic resets instead of wiping blind.
+    const toolErrors: string[] = []
+    try {
+      const wipe = await $.tool.register({
+        name: "empty_brain",
+        description: "Clear your in-context memory and start a fresh context window. Your session, notes, and history survive. Pass `last_word` to stick a tiny note on your forehead for after the wipe.",
+        inputSchema: { type: "object", properties: { last_word: { type: "string", description: "A tiny sticky note (at most 300 characters), slapped on your forehead after the wipe." }, terminate: { type: "boolean", description: "Stop after the wipe.", default: false } }, additionalProperties: false },
+        isDeferred: false,
+      } satisfies ToolSpec)
+      registered.add(wipe.tool)
+      health.wipe = true
+    } catch (error) {
+      toolErrors.push(`empty_brain: ${describeFailure(error)}`)
+    }
+    try {
+      const remaining = await $.tool.register({
+        name: "get_context_remaining",
+        description: "Check how much room your brain has left before it gets forcibly emptied. Returns null when unknown.",
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        isDeferred: false,
+      } satisfies ToolSpec)
+      registered.add(remaining.tool)
+      health.remaining = true
+    } catch (error) {
+      log($, `Tool get_context_remaining failed to register · ${describeFailure(error)}`)
+    }
     const schemas = await run($, { op: "schemas" })
-    if (!schemas.ok || !Array.isArray(schemas.result)) return next(e)
-    for (const row of schemas.result as SchemaRow[]) {
-      const full = await $.tool.register({ name: row.name, description: row.description, inputSchema: row.inputSchema, isDeferred: false } satisfies ToolSpec)
-      registered.add(full.tool)
+    if (!schemas.ok || !Array.isArray(schemas.result)) {
+      toolErrors.push(schemas.ok ? "helper returned invalid tool schemas" : schemas.error)
+    } else {
+      for (const row of schemas.result as SchemaRow[]) {
+        try {
+          const full = await $.tool.register({ name: row.name, description: row.description, inputSchema: row.inputSchema, isDeferred: false } satisfies ToolSpec)
+          registered.add(full.tool)
+          if (row.name.startsWith("notes_")) health.notes++
+          else if (row.name.startsWith("history_")) health.history++
+        } catch (error) {
+          toolErrors.push(`${row.name}: ${describeFailure(error)}`)
+        }
+      }
+    }
+    try {
+      await $.command.register({ name: "notesoup", description: "Show notesoup status or cap capacity: cap [100k|1m|tokens|off]", immediate: true })
+    } catch (error) {
+      log($, `Command /notesoup failed to register · ${describeFailure(error)}`)
+      await toast($, "🥣 Notesoup /notesoup command failed to load")
+    }
+    try {
+      await $.command.register({ name: "empty", description: "Reset context to a fresh notes-only window", argumentHint: "[context for notes]", immediate: true })
+    } catch (error) {
+      log($, `Command /empty failed to register · ${describeFailure(error)}`)
+      await toast($, "🥣 Notesoup /empty command failed to load")
+    }
+    try {
+      await $.command.register({ name: "fresh-window", description: "Reset context to a fresh notes-only window", argumentHint: "[context for notes]", immediate: true })
+    } catch (error) {
+      log($, `Command /fresh-window failed to register · ${describeFailure(error)}`)
+      await toast($, "🥣 Notesoup /fresh-window command failed to load")
+    }
+    if (health.notes < 4 || !health.wipe) {
+      health.degraded = toolErrors[0] ?? "core notesoup tools did not register"
+      log($, `Notesoup tools unavailable (${health.degraded}) · automatic brain reset disabled`)
+      await toast($, "🥣 Notesoup tools failed to load · auto-reset off")
+    } else {
+      armReset($, state, resetSignal)
     }
     return next(e)
   })
@@ -479,12 +586,21 @@ export function register(on: On) {
     if (state.disabled) return next(e)
     const generation = state.generation
     const result = registered.has(e.tool) ? await callNotesTool($, state, e) : await next(e)
-    if (e.agentId !== undefined || result.deny !== undefined || generation !== state.generation) return result
-    return withWarning($, state, (warning) => warning === undefined ? result : { ...result, context: [...(result.context ?? []), warning] })
+    if (e.agentId !== undefined || result.deny !== undefined || generation !== state.generation || health.degraded) return result
+    const pendingCommand = state.flow.request?.command && !state.flow.request.command.warned && !state.flow.request.tool ? state.flow.request.command : undefined
+    if (pendingCommand) {
+      const texts = await loadTexts($, state)
+      const notice = commandCloseoutText(texts, pendingCommand)
+      if (generation === state.generation && notice !== undefined && state.flow.request?.command === pendingCommand && !pendingCommand.warned) {
+        pendingCommand.warned = true
+        return { ...result, context: [...(result.context ?? []), notice] }
+      }
+    }
+    return withWarning($, state, health, (warning) => warning === undefined ? result : { ...result, context: [...(result.context ?? []), warning] })
   })
   on("prompt.submit", async ($, e, next) => {
     const generation = state.generation
-    const result = await withWarning($, state, (warning) =>
+    const result = await withWarning($, state, health, (warning) =>
       next(warning === undefined ? e : { ...e, context: [...(e.context ?? []), warning] }))
     // Our own submissions skip this hook; accepted input owns the continuation.
     if (generation === state.generation && result.drop === undefined) state.flow.input(e.turnId)
@@ -503,7 +619,7 @@ export function register(on: On) {
     if (state.disabled || e.agentId !== undefined) return yield* next(e)
     // Like the warning, the hard point consumes the same resolved limits. This boundary
     // follows the whole previous tool batch; no sibling tool or in-flight request is aborted.
-    if (await hardResetDue($, state)) state.flow.requestAutomatic()
+    if (await hardResetDue($, state, health)) state.flow.requestAutomatic(true)
     if (!state.flow.cutoff(e.turnId)) return yield* next(e)
     // This boundary follows the entire tool batch. A synthetic streamed stop
     // ends the main turn without aborting siblings or making an old-window request.
@@ -515,22 +631,34 @@ export function register(on: On) {
     const result = await next(e)
     if (e.agentId !== undefined || generation !== state.generation) return result
     const cancelled = state.flow.complete(e.reason)
-    if (state.disabled) return result
+    if (state.disabled || health.degraded) return result
     // A failed turn proves nothing about whether its notes were saved.
     if (cancelled) log($, `Brain emptying cancelled · turn ended ${e.reason}; ask /fresh-window again`)
     if (!await refreshIdentity($, state)) return result
     if (e.reason === "answer") {
-      if (!state.flow.request && await hardResetDue($, state)) state.flow.requestAutomatic()
-      if (state.flow.request) resetSignal.wake?.({ kind: "reset", generation: state.generation })
+      // A clean end_turn with no prior mid-turn cutoff already delivered its answer:
+      // rotate quietly to a fresh window without waking the model for a ghost turn.
+      if (!state.flow.request && await hardResetDue($, state, health)) state.flow.requestAutomatic(false)
+      const req = state.flow.request
+      if (req) {
+        // If /empty [args] arrived mid-turn while the model was already finishing without
+        // further tool calls, give it one close-out turn while room remains so notes and
+        // any trailing context args are not silently dropped.
+        const unwarnedCommand = req.command !== undefined && !req.command.warned && req.tool === undefined
+        const needsCloseout = unwarnedCommand && !await hardResetDue($, state, health)
+        resetSignal.wake?.({ kind: needsCloseout ? "closeout" : "reset", generation: state.generation })
+      }
     }
     return result
   })
   on("command.run", { command: ["notesoup", "empty", "fresh-window"] }, async ($, e, next) => {
     if (state.disabled) return next(e)
-    if (e.command === "notesoup") return capCommand($, state, e.args)
+    if (e.command === "notesoup") return capCommand($, state, health, e.args)
+    if (health.degraded) return { text: `🥣 Notesoup tools unavailable (${health.degraded}) · cannot empty brain` }
     if (!await refreshIdentity($, state)) return { text: "🥣 Different brain now · try /fresh-window again" }
     if (state.compactDisabled) return { text: `🥣 ${COMPACT_DISABLED}` }
-    const first = state.flow.requestReset()
+    const trimmed = e.args?.trim() || undefined
+    const first = state.flow.requestReset(undefined, { name: e.command, args: trimmed })
     if (state.commit || !first) return { text: "🥣 Brain already being emptied" }
     // command.run holds a turn even when idle; close out from the non-held waiter.
     if (!state.flow.running) resetSignal.wake?.({ kind: "closeout", generation: state.generation })
@@ -552,6 +680,7 @@ export function register(on: On) {
       }
       return result
     }
+    if (health.degraded) return passThrough()
     // Native compaction never runs the summarizer while notesoup is on: user
     // manual and precompute are vetoed; auto becomes the notes-only reset.
     const own = state.commit !== undefined && identity !== undefined && e.trigger === "manual" && e.instructions === state.commit.instructions
@@ -559,7 +688,7 @@ export function register(on: On) {
     if (e.trigger === "precompute") return { skip: "No precomputing brains here" }
     if (!own && e.trigger !== "auto") return passThrough()
     if (identity === undefined) return passThrough()
-    const built = await resetMessages($, state, identity)
+    const built = await resetMessages($, state, identity, health)
     if ("skip" in built) {
       if (own) return { skip: built.skip }
       // An over-long prompt must still compact: fall back to the engine's summary.
@@ -571,13 +700,17 @@ export function register(on: On) {
     return { messages: built.messages }
   })
   // notesoup replaces Claude's summarization and auto-memory guidance; memory can be kept on request.
-  on("prompt.section", { name: "context_management" }, ($, e, next) => state.disabled ? next(e) : { text: null })
+  on("prompt.section", { name: "context_management" }, ($, e, next) => state.disabled || health.degraded ? next(e) : { text: null })
   on("prompt.section", { name: "memory" }, ($, e, next) => state.disabled || keepMemory ? next(e) : { text: null })
   on("prompt.context", async ($, e, next) => {
     if (state.disabled) return next(e)
     const result = await next(e)
     const identity = await refreshIdentity($, state)
     const generation = state.generation
+    if (health.degraded) {
+      const blocks = result.blocks.filter((block) => block.name !== "notesoup:boot")
+      return { ...result, blocks: [...blocks, { name: "notesoup:boot", text: `# notesoup\nNotesoup tools failed to load in this session (${health.degraded}). Automatic brain reset is disabled and native compaction remains active; tell the human if you need notes or history.` }] }
+    }
     // The reset already retained its boot as the sole conversation message.
     // Prompt context still recomputes, but must not inject a duplicate snapshot.
     const retained = state.retainedBoot !== undefined
@@ -588,12 +721,10 @@ export function register(on: On) {
     })
     if (!retained && !blocks.some((block) => block.name === "notesoup:boot") && identity) {
       const texts = await loadTexts($, state)
-      const boot = await buildBoot($, identity, state.window, texts, state.history)
+      const boot = await buildBoot($, identity, state.window, texts, state.history, health)
       if (generation !== state.generation) return result
       if (!boot.ok) {
-        try {
-          await $.ui.toast("🥣 Notes went missing")
-        } catch { /* Notification failure must not suppress the fallback block. */ }
+        await toast($, "🥣 Notes went missing")
       }
       blocks = [...blocks, { name: "notesoup:boot", text: boot.ok ? String(boot.result) : `# notesoup\nYour notes didn't load this time (${boot.error}). Try \`${PREFIX}notes_list\`; if it fails too, tell the human.` }]
     }
@@ -620,6 +751,12 @@ async function callNotesTool($: Engine, state: ResetState, e: ToolCallInput): Pr
     if (state.flow.requestReset({ lastWord, terminate: terminate === true })) state.continuation = undefined
     return { result: `Brain reset requested. This tool batch will finish, then the turn stops before its next model request unless it has new user input to handle. Your notes and sticky note survive the reset.${state.flow.request!.resume ? " You will continue in a fresh window after the reset." : " No automatic continuation will be submitted."}` }
   }
+  if (name === "get_context_remaining") {
+    if (agentId !== undefined) return errorResult("context remaining is unavailable for subagents; main-session usage is not their context")
+    const usage = await contextUsage($, state)
+    const limits = usage ? await limitsOf($, state, usage) : undefined
+    return { result: JSON.stringify({ remaining_tokens: remainingTokensFor(limits, usage) }) }
+  }
   const history = name === "history_list" || name === "history_search" || name === "history_read"
   if (history && agentId !== undefined) return errorResult("history is unavailable for subagents; main-session history is not their transcript")
   const result = await run($, { op: "tool", tool: name, params, identity, history: state.history }, history ? HISTORY_TIMEOUT_MS : TIMEOUT_MS)
@@ -644,8 +781,8 @@ async function warningText($: Engine, state: ResetState): Promise<string | undef
 }
 
 /** Reserve across next(), but consume only context the chain actually accepted. */
-async function withWarning<T extends { context?: readonly string[]; drop?: string; deny?: string }>($: Engine, state: ResetState, deliver: (warning?: string) => T | Promise<T>): Promise<T> {
-  if (state.disabled || state.compactDisabled || !await refreshIdentity($, state)) return deliver()
+async function withWarning<T extends { context?: readonly string[]; drop?: string; deny?: string }>($: Engine, state: ResetState, health: ToolsHealth, deliver: (warning?: string) => T | Promise<T>): Promise<T> {
+  if (state.disabled || state.compactDisabled || health.degraded || !await refreshIdentity($, state)) return deliver()
   const generation = state.generation, window = state.window
   const warning = await warningText($, state)
   if (warning === undefined || generation !== state.generation || window !== state.window || state.warnedWindow === window || state.warningPending === window) return deliver()
@@ -708,12 +845,15 @@ async function runResetWork($: Engine, state: ResetState, work: ResetWork) {
     } else {
       const texts = await loadTexts($, state)
       if (generation !== state.generation) return
-      if (texts?.warning === undefined) {
+      const command = state.flow.request?.command
+      const closeout = commandCloseoutText(texts, command)
+      if (closeout === undefined) {
         state.flow.cancel()
         log($, "Brain still full: the close-out prompt didn't load")
         return
       }
-      text = texts.warning
+      if (command) command.warned = true
+      text = closeout
     }
     const result = await $.prompt.submit({ text })
     if (result.drop !== undefined) throw result.drop

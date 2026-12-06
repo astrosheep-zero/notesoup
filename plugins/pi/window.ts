@@ -5,12 +5,12 @@ import { realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { estimateContextTokens } from "./estimate.js";
 import { convertToLlm, type CustomEntry, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { BOOT_TYPE, CONTINUATION_TYPE, ENABLED_TYPE, GUIDANCE_TYPE, MANUAL_WIPE_TYPE, MARKER_TYPE, RESET_LAST_WORD_TYPE, RESET_MARKER_TYPE, WARNING_TYPE } from "./entries.js";
+import { BOOT_TYPE, CONTINUATION_TYPE, ENABLED_TYPE, GUIDANCE_TYPE, MANUAL_WIPE_TYPE, MARKER_TYPE, RESET_LAST_WORD_TYPE, RESET_MARKER_TYPE, TURNOVER_TRIGGER_TYPE, WARNING_TYPE } from "./entries.js";
 import type { ResetOrigin } from "../../src/budget/text.js";
 import { NOTES_PROTOCOL_OPEN_TAG, NOTES_PROTOCOL_CLOSE_TAG, WINDOW_IDENTITY_OPEN_TAG, WINDOW_IDENTITY_CLOSE_TAG } from "../../src/boot/text.js";
 import type { SessionReader } from "./session-reader.js";
 
-export type WindowMarkerData = { readonly windowId: string; readonly origin?: ResetOrigin };
+export type WindowMarkerData = { readonly windowId: string; readonly origin?: ResetOrigin; readonly betweenTurns?: boolean };
 export type WindowMarker = CustomEntry<WindowMarkerData> & { data: WindowMarkerData };
 
 export function isWindowMarker(entry: SessionEntry): entry is WindowMarker {
@@ -241,6 +241,7 @@ const NOTESOUP_MESSAGE_TYPES: ReadonlySet<string> = new Set([
 	GUIDANCE_TYPE,
 	WARNING_TYPE,
 	MANUAL_WIPE_TYPE,
+	TURNOVER_TRIGGER_TYPE,
 	CONTINUATION_TYPE,
 	RESET_LAST_WORD_TYPE,
 	MARKER_TYPE,

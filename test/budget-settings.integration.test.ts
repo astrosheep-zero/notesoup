@@ -82,8 +82,8 @@ test("Pi cap controls warning, reported room and hard wipe, without changing the
 	const warning = await runContextHook(captured, at(67_232));
 	assert.equal((warning?.messages[0] as { customType?: string })?.customType, WARNING_TYPE);
 	assert.equal(await room(at(83_615)), 1);
-	assert.equal((await commitTurnEndBoundary(captured, sm, at(83_615))).entries.some((e) => e.type === "custom" && e.customType === RESET_MARKER_TYPE), false);
-	const hard = await commitTurnEndBoundary(captured, sm, at(83_616));
+	assert.equal((await commitTurnEndBoundary(captured, sm, at(83_615), { stopReason: "toolUse" })).entries.some((e) => e.type === "custom" && e.customType === RESET_MARKER_TYPE), false);
+	const hard = await commitTurnEndBoundary(captured, sm, at(83_616), { stopReason: "toolUse" });
 	assert.equal(hard.entries.filter((e) => e.type === "custom" && e.customType === RESET_MARKER_TYPE).length, 1);
 	assert.equal(await room(at(1000)), 82_616, "the cap survives a notesoup reset");
 	assert.equal(await room(at(1000, 64_000)), 46_616, "a cap cannot enlarge a smaller model window");
@@ -143,10 +143,10 @@ test("Pi warning, reported room, and hard wipe use the notesoup reserve override
 	const room = async (remaining: number) => resultJson<{ remaining_tokens: number }>(await call(captured, "get_context_remaining", {}, at(remaining))).remaining_tokens;
 	assert.equal(await room(24_576), 16_384);
 	assert.equal(await room(8193), 1);
-	const before = await commitTurnEndBoundary(captured, sm, at(8193));
+	const before = await commitTurnEndBoundary(captured, sm, at(8193), { stopReason: "toolUse" });
 	assert.equal(before.entries.some((entry) => entry.type === "custom" && entry.customType === RESET_MARKER_TYPE), false, "no wipe above the overridden reserve, even below Pi's reserve");
 	assert.equal(await room(8192), 0);
-	const hard = await commitTurnEndBoundary(captured, sm, at(8192));
+	const hard = await commitTurnEndBoundary(captured, sm, at(8192), { stopReason: "toolUse" });
 	assert.equal(hard.entries.filter((entry) => entry.type === "custom" && entry.customType === RESET_MARKER_TYPE).length, 1, "hard wipe at the overridden reserve");
 });
 

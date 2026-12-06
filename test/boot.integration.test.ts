@@ -557,7 +557,7 @@ test("only forced resets notify, once and after their durable boundary commits",
 			severities.push(severity);
 		};
 		if (!forced) await call(captured, "empty_brain", {}, ctx);
-		await commitTurnEndBoundary(captured, sessionManager, ctx);
+		await commitTurnEndBoundary(captured, sessionManager, ctx, forced ? { stopReason: "toolUse" } : undefined);
 		await runHandlers(captured, "agent_settled", {}, ctx);
 		await runHandlers(captured, "agent_settled", {}, ctx);
 		assert.deepEqual(severities, forced ? ["warning"] : []);

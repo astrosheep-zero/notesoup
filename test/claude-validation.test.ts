@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -79,3 +79,70 @@ for (const mutation of [
     assert.ok(result.report.contents.some((entry) => entry.errors.some((error) => error.path === "modules../register.ts")), result.stdout);
   });
 }
+
+test("Claude mod loads cleanly in the installed engine and registers every tool and command", async (t) => {
+  const probe = spawnSync("claude", ["--version"], { encoding: "utf8", timeout: 10_000 });
+  if ((probe.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+    t.skip("Claude runtime load check skipped: claude is not installed (not found on PATH)");
+    return;
+  }
+  assert.ifError(probe.error);
+  const fixture = mkdtempSync(join(tmpdir(), "claude-runtime-load-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const debugFile = join(fixture, "claude-debug.log");
+  const child = spawn(
+    "claude",
+    ["-p", "ok", "--plugin-dir", plugin, "--setting-sources", "", "--no-session-persistence", "--debug-file", debugFile],
+    {
+      cwd: fixture,
+      stdio: ["ignore", "ignore", "ignore"],
+      env: {
+        ...process.env,
+        ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
+        ANTHROPIC_AUTH_TOKEN: "notesoup-load-smoke",
+        API_TIMEOUT_MS: "2000",
+        NOTESOUP_HOME: join(fixture, "notes"),
+      },
+    },
+  );
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  });
+  const deadline = Date.now() + 20_000;
+  let log = "";
+  while (Date.now() < deadline) {
+    if (existsSync(debugFile)) {
+      log = readFileSync(debugFile, "utf8");
+      if (log.includes("session.start settled") && log.includes("notesoup")) break;
+      if (log.includes("notesoup: session.start hook skipped")) break;
+    }
+    if (child.exitCode !== null || child.signalCode !== null) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill("SIGTERM");
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => { child.kill("SIGKILL"); resolve(undefined); }, 2000);
+      child.once("exit", () => { clearTimeout(timer); resolve(undefined); });
+    });
+  }
+  if (existsSync(debugFile)) log = readFileSync(debugFile, "utf8");
+  assert.equal(log.includes("hook failed: notesoup"), false, `notesoup hook failed during session.start:\n${log}`);
+  assert.equal(log.includes("notesoup: session.start hook skipped"), false, `notesoup session.start skipped:\n${log}`);
+  for (const tool of [
+    "mcp__notesoup__empty_brain",
+    "mcp__notesoup__get_context_remaining",
+    "mcp__notesoup__notes_write",
+    "mcp__notesoup__notes_update",
+    "mcp__notesoup__notes_read",
+    "mcp__notesoup__notes_list",
+    "mcp__notesoup__history_list",
+    "mcp__notesoup__history_search",
+    "mcp__notesoup__history_read",
+  ]) {
+    assert.ok(log.includes(`$.tool.register (notesoup): ${tool}`), `missing tool registration ${tool}`);
+  }
+  for (const command of ["/notesoup", "/empty", "/fresh-window"]) {
+    assert.ok(log.includes(`$.command.register (notesoup): ${command} listed`), `missing command registration ${command}`);
+  }
+});

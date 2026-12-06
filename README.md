@@ -96,7 +96,7 @@ Environment variables:
 - [Claude Code Mod](docs/claude-code-mod.md) — early-access notes and persisted-session history tools for Claude Code
 - [Codex plugin](docs/codex.md) — native notes boot and persisted history; compatibility is determined from host data, not a CLI version number
 - [Antigravity plugin](docs/antigravity.md) — automatic startup notes and the four notes tools over stdio MCP
-- [Skills and dream](docs/skills.md) — `/skill:notesoup`, `/skill:dream`, the `dream_*` tools and the dream lock
+- [Skills and dream](docs/skills.md) — `/skill:notesoup-guide`, `/skill:dream`, the `dream_*` tools and the dream lock
 
 ## Development
 

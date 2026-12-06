@@ -32,7 +32,7 @@ test("dream skill is publicly discoverable and resolves the shared playbook", ()
 	assert.deepEqual(manifest.pi.skills, ["./skills"]);
 	assert.ok(manifest.files.includes("skills"));
 
-	discoverSkill(join(root, "skills"), "notesoup");
+	discoverSkill(join(root, "skills"), "notesoup-guide");
 	const skill = discoverSkill(join(root, "skills"), "dream");
 	const reference = readFileSync(join(skill.baseDir, "SKILL.md"), "utf8").match(/`([^`]+playbook\.md)`/)?.[1];
 	assert.ok(reference, "the skill links its playbook");
@@ -55,14 +55,14 @@ test("npm tarball keeps the skill's relative playbook path portable after extrac
 		}))[0] as { filename: string; files: Array<{ path: string }> };
 		const packedPaths = packed.files.map((file) => file.path);
 		assert.ok(packedPaths.includes("skills/dream/SKILL.md"));
-		assert.ok(packedPaths.includes("skills/notesoup/SKILL.md"));
+		assert.ok(packedPaths.includes("skills/notesoup-guide/SKILL.md"));
 		assert.ok(packedPaths.includes("playbook.md"));
 
 		const extracted = join(fixture, "extracted");
 		execFileSync("mkdir", ["-p", extracted]);
 		execFileSync("tar", ["-xzf", join(fixture, packed.filename), "-C", extracted]);
 		const installedRoot = join(extracted, "package");
-		discoverSkill(join(installedRoot, "skills"), "notesoup");
+		discoverSkill(join(installedRoot, "skills"), "notesoup-guide");
 		const installedSkill = discoverSkill(join(installedRoot, "skills"), "dream");
 		const reference = readFileSync(join(installedSkill.baseDir, "SKILL.md"), "utf8").match(/`([^`]+playbook\.md)`/)?.[1];
 		assert.ok(reference, "the installed skill links its playbook");

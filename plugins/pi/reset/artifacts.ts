@@ -60,6 +60,7 @@ export async function buildResetDrafts(
 	lastWord?: string,
 	firstSeq?: number,
 	origin: ResetOrigin = "normal",
+	betweenTurns = false,
 ): Promise<SessionBoundaryDraft[]> {
 	const sessionId = ctx.sessionManager.getSessionId();
 	const sessionPrefix = sessionId.slice(0, 8);
@@ -73,9 +74,9 @@ export async function buildResetDrafts(
 	const boot = await buildBootMessage(ctx, windowId, firstSeq, notifyIncompleteNotes, isCurrent);
 	return [
 		{ type: "compaction", summary: "", firstKeptEntryId: null },
-		{ type: "custom", customType: RESET_MARKER_TYPE, data: { windowId, origin } },
+		{ type: "custom", customType: RESET_MARKER_TYPE, data: { windowId, origin, ...(betweenTurns ? { betweenTurns: true } : {}) } },
 		{ type: "custom_message", customType: BOOT_TYPE, content: boot.content, display: false, details: { windowId } },
-		{ type: "custom_message", customType: CONTINUATION_TYPE, content: selectContinuation(origin), display: false },
+		{ type: "custom_message", customType: CONTINUATION_TYPE, content: selectContinuation(origin, { betweenTurns }), display: false },
 		...(lastWord ? [{ type: "custom_message" as const, customType: RESET_LAST_WORD_TYPE, content: `${LAST_WORD_PREFIX}${lastWord}`, display: true }] : []),
 	];
 }
@@ -136,5 +137,5 @@ export async function repairResetTail(
 	const latest = inspectResetTail(ctx, marker.id, marker.data.windowId);
 	if (!latest) return;
 	if (!latest.boot && boot) sendBoot(pi, boot);
-	if (!latest.continuation && (latest.boot || boot)) sendContinuation(pi, selectContinuation(markerResetOrigin(marker)));
+	if (!latest.continuation && (latest.boot || boot)) sendContinuation(pi, selectContinuation(markerResetOrigin(marker), { betweenTurns: marker.data.betweenTurns === true }));
 }

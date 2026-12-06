@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { getCurrentSystemMessage, isContextOverflow, isRecoverableLength } from "@earendil-works/pi-ai";
 import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, SessionBoundaryDraft } from "@earendil-works/pi-coding-agent";
+import { TURNOVER_TRIGGER_TYPE } from "../entries.js";
 import { currentReset, currentWindowId } from "../window.js";
 import { nextHistorySeq } from "../history.js";
 import { buildMarkerDraft } from "../marker.js";
@@ -12,6 +13,8 @@ import { carriedInputDrafts, isCarriedInputEntry, type CarriedInput } from "./ar
 type BudgetOwner = {
 	automaticResetEnabled: (ctx: ExtensionContext) => boolean;
 	hardReserveDue: (ctx: ExtensionContext, preSendMessages?: AgentMessage[]) => boolean;
+	hardReserveDueForInput?: (ctx: ExtensionContext, content: CarriedInput) => boolean;
+	fitsInFreshWindow?: (ctx: ExtensionContext, content: CarriedInput) => boolean;
 	consumeTurnEnd: (ctx: ExtensionContext, anchorEntryId: string) => SessionBoundaryDraft[];
 	clear: () => void;
 };
@@ -19,7 +22,7 @@ type BudgetOwner = {
 type ResetOptions = {
 	isEnabled: (ctx: ExtensionContext) => boolean;
 	budget: BudgetOwner;
-	buildReset: (ctx: ExtensionContext, isCurrent: () => boolean, lastWord: string | undefined, firstSeq: number, origin: ResetOrigin) => SessionBoundaryDraft[] | Promise<SessionBoundaryDraft[]>;
+	buildReset: (ctx: ExtensionContext, isCurrent: () => boolean, lastWord: string | undefined, firstSeq: number, origin: ResetOrigin, betweenTurns?: boolean) => SessionBoundaryDraft[] | Promise<SessionBoundaryDraft[]>;
 	getLifecycleGeneration?: () => number;
 	onResetReady?: (ctx: ExtensionContext, drafts: readonly SessionBoundaryDraft[]) => void;
 };
@@ -64,6 +67,10 @@ export interface ResetTurnEndFacts {
 	readonly queued: boolean;
 	readonly automaticResetEnabled: boolean;
 	readonly hardReserveDue: boolean;
+	/** True when this turn still has follow-up work (tool batch, pre-send cutoff, or queued input). */
+	readonly hasPendingWork: boolean;
+	/** True when the host view erases scrollback on reset (Pi TUI), so clean answers defer rollover until next input. */
+	readonly deferBetweenTurns?: boolean;
 }
 
 /** Facts for the pre-settlement boundary; policy guards stay lazy for the same reason. */
@@ -91,6 +98,7 @@ export interface ResetBoundaryIntent {
 	readonly windowId: string;
 	readonly continueAfterReset: boolean;
 	readonly origin: ResetOrigin;
+	readonly betweenTurns?: boolean;
 	readonly tool?: { readonly lastWord?: string; readonly terminate?: boolean };
 }
 
@@ -115,7 +123,7 @@ export function finalizeResetBoundary(intent: ResetBoundaryIntent, request: Rese
 	const resumeModel = intent.continueAfterReset || inputs.length > 0;
 	const state: ResetControlState = {
 		request: NO_REQUEST,
-		...(intent.boundary === "turn-end" && !resumeModel ? { stopAfterReset: intent } : {}),
+		...(intent.boundary === "turn-end" && !resumeModel && !intent.betweenTurns ? { stopAfterReset: intent } : {}),
 		overflow: spendsOverflow(intent.boundary) ? "spent" : "idle",
 	};
 	return { state, inputs, resumeModel };
@@ -167,11 +175,29 @@ export function reduceResetControl(state: ResetControlState, event: ResetControl
 			if (!facts.enabled) {
 				return { state: { request: NO_REQUEST, overflow: "idle" }, effect: "none" };
 			}
-			// A direct tool request commits after the whole tool batch. The budget cutoff is
-			// a separate hard-reserve safety path; ordinary close-out waits for settlement.
+			// A direct tool request commits after the whole tool batch. An automatic hard-reserve
+			// cutoff fires at turn_end with continuation while work is still in flight (tool batch,
+			// pre-send, queued input, or manual close-out). For a clean final answer:
+			// - non-erasing views (RPC/print/JSON) rotate quietly at turn_end with continue:false;
+			// - scrollback-erasing views (Pi TUI) defer rollover until the human's next input.
 			const toolReset = request.phase === "pending" && request.tool !== undefined;
-			if ((toolReset && !manual) || facts.hardReserveDue) {
+			if (toolReset && !manual) {
 				return boundaryIntent(request, facts.windowId, "turn-end");
+			}
+			if (facts.hardReserveDue) {
+				if (manual || toolReset || facts.hasPendingWork) {
+					return boundaryIntent(request, facts.windowId, "turn-end");
+				}
+				if (!facts.deferBetweenTurns) {
+					return {
+						effect: "build-boundary",
+						boundary: "turn-end",
+						windowId: facts.windowId,
+						continueAfterReset: false,
+						origin: "forced",
+						betweenTurns: true,
+					};
+				}
 			}
 			return { state: { request, overflow: "idle" }, effect: "none" };
 		}
@@ -221,6 +247,9 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 	let control = initialResetControl();
 	let preSendHardReserveWindowId: string | undefined;
 	let pendingPreSendTrigger: Extract<SessionBoundaryDraft, { type: "custom_message" }> | undefined;
+	let pendingTurnover: { readonly windowId: string; readonly inputs: CarriedInput[] } | undefined;
+	let pendingUserReplays: CarriedInput[] = [];
+	let failedTurnoverWindowId: string | undefined;
 
 	// Once input returns handled, Pi no longer owns its original content. If close-out
 	// fails/cancels, restore it; only an ordinary error starts a turn to answer it.
@@ -237,11 +266,25 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 		lifecycleGeneration++;
 		preSendHardReserveWindowId = undefined;
 		pendingPreSendTrigger = undefined;
-		if (preserveInputs) restoreCommandInputs();
+		const turnoverInputs = pendingTurnover?.inputs ?? [];
+		pendingTurnover = undefined;
+		pendingUserReplays = [];
+		if (preserveInputs) {
+			restoreCommandInputs();
+			for (const draft of carriedInputDrafts(turnoverInputs)) {
+				pi.sendMessage(draft, { triggerTurn: false });
+			}
+		}
 		control = initialResetControl();
 	};
-	const resetBoundaryResult = async (entries: SessionBoundaryDraft[], ctx: ExtensionContext, intent: ResetBoundaryIntent, preSendHardReserve = false) => {
-		// Keep command state live while notes load so input arriving during this await joins this boundary.
+	const resetBoundaryResult = async (
+		entries: SessionBoundaryDraft[],
+		ctx: ExtensionContext,
+		intent: ResetBoundaryIntent,
+		preSendHardReserve = false,
+		turnover?: { readonly windowId: string; readonly inputs: CarriedInput[] },
+	) => {
+		// Keep command/turnover state live while notes load so input arriving during this await joins this boundary.
 		const generation = lifecycleGeneration;
 		const outerGeneration = options.getLifecycleGeneration?.();
 		const sessionId = ctx.sessionManager.getSessionId();
@@ -253,8 +296,13 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 		const firstSeq = nextHistorySeq(ctx, entries) + 1;
 		let resetDrafts: SessionBoundaryDraft[];
 		try {
-			resetDrafts = await options.buildReset(ctx, isCurrent, intent.tool?.lastWord, firstSeq, intent.origin);
+			resetDrafts = await options.buildReset(ctx, isCurrent, intent.tool?.lastWord, firstSeq, intent.origin, turnover !== undefined || intent.betweenTurns === true);
 		} catch (error) {
+			if (turnover && pendingTurnover === turnover) {
+				pendingUserReplays = [...turnover.inputs];
+				pendingTurnover = undefined;
+				failedTurnoverWindowId = windowId;
+			}
 			if (isCurrent()) ctx.ui.notify(`🥣 Brain still full: ${errorMessage(error)}`, "warning");
 			return entries.length > 0 ? { entries } : undefined;
 		}
@@ -262,6 +310,13 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 		const finalized = finalizeResetBoundary(intent, control.request);
 		control = finalized.state;
 		options.onResetReady?.(ctx, resetDrafts);
+		if (turnover && pendingTurnover === turnover) {
+			// Commit the entire fresh window atomically; agent_settled delivers the withheld user prompt directly.
+			pendingUserReplays = [...turnover.inputs];
+			pendingTurnover = undefined;
+			failedTurnoverWindowId = undefined;
+			return { entries: [...entries, ...resetDrafts], continue: false };
+		}
 		const allDrafts = [...resetDrafts, ...carriedInputDrafts(finalized.inputs)];
 		if (preSendHardReserve && finalized.resumeModel) {
 			const last = allDrafts.at(-1);
@@ -275,13 +330,38 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 
 	pi.on("input", (event, ctx) => {
 		if (event.source === "extension" || !sessionActive || !options.isEnabled(ctx)) return undefined;
-		const request = control.request;
-		if (request.phase !== "pending" || !request.command || request.windowId !== currentWindowId(ctx)) return undefined;
 		const content: CarriedInput = event.images?.length
 			? [{ type: "text", text: event.text }, ...event.images]
 			: event.text;
-		control = reduceResetControl(control, { type: "input", windowId: request.windowId, input: content }).state;
-		return { action: "handled" };
+		const windowId = currentWindowId(ctx);
+		const request = control.request;
+		if (request.phase === "pending" && request.command && request.windowId === windowId) {
+			control = reduceResetControl(control, { type: "input", windowId, input: content }).state;
+			return { action: "handled" };
+		}
+		if (pendingTurnover && pendingTurnover.windowId === windowId) {
+			pendingTurnover.inputs.push(content);
+			return { action: "handled" };
+		}
+		if (
+			ctx.mode === "tui" &&
+			event.source === "interactive" &&
+			!event.streamingBehavior &&
+			ctx.isIdle() &&
+			request.phase === "none" &&
+			!control.stopAfterReset &&
+			failedTurnoverWindowId !== windowId &&
+			(options.budget.hardReserveDueForInput
+				? options.budget.hardReserveDueForInput(ctx, content)
+				: options.budget.hardReserveDue(ctx))
+		) {
+			const fits = options.budget.fitsInFreshWindow ? options.budget.fitsInFreshWindow(ctx, content) : true;
+			if (!fits) return undefined;
+			pendingTurnover = { windowId, inputs: [content] };
+			pi.sendMessage({ customType: TURNOVER_TRIGGER_TYPE, content: "", display: false }, { triggerTurn: true });
+			return { action: "handled" };
+		}
+		return undefined;
 	});
 
 	// Boundary continue:false is not a veto of Pi's tool-batch follow-up. Once the
@@ -303,8 +383,10 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 		}
 		if (!options.isEnabled(ctx) || ctx.signal?.aborted) return undefined;
 		if (control.request.phase === "pending" && control.request.command !== undefined) return undefined;
-		if (!options.budget.hardReserveDue(ctx, event.messages)) return undefined;
-		preSendHardReserveWindowId = currentWindowId(ctx);
+		const windowId = currentWindowId(ctx);
+		const turnoverDue = pendingTurnover !== undefined && pendingTurnover.windowId === windowId;
+		if (!turnoverDue && (failedTurnoverWindowId === windowId || !options.budget.hardReserveDue(ctx, event.messages))) return undefined;
+		preSendHardReserveWindowId = windowId;
 		ctx.abort();
 		const system = getCurrentSystemMessage(event.messages);
 		return { messages: system ? [system] : [] };
@@ -315,10 +397,12 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 		const windowId = currentWindowId(ctx);
 		const preSendHardReserve = preSendHardReserveWindowId !== undefined && preSendHardReserveWindowId === windowId;
 		preSendHardReserveWindowId = undefined;
+		const turnover = preSendHardReserve && pendingTurnover?.windowId === windowId ? pendingTurnover : undefined;
 		const aborted = preSendHardReserve ? false : isAbort(event.message, event.outcome, ctx);
 		const stagedBudgetEntries = options.budget.consumeTurnEnd(ctx, event.messageEntryId);
 		const budgetEntries = options.isEnabled(ctx) && !aborted && event.outcome !== "error" ? stagedBudgetEntries : [];
 		const entries = [...(event.entries ?? []), ...budgetEntries];
+		const hasToolTurn = event.toolResults.length > 0 || (event.message.role === "assistant" && event.message.stopReason === "toolUse");
 		const decision = reduceResetControl(control, {
 			type: "turn_end",
 			facts: {
@@ -330,9 +414,11 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 				get queued() { return event.context.pendingMessages.length > 0 || ctx.hasPendingMessages(); },
 				get automaticResetEnabled() { return options.budget.automaticResetEnabled(ctx); },
 				get hardReserveDue() { return preSendHardReserve || options.budget.hardReserveDue(ctx); },
+				get hasPendingWork() { return preSendHardReserve || hasToolTurn || event.context.pendingMessages.length > 0 || ctx.hasPendingMessages(); },
+				deferBetweenTurns: ctx.mode === "tui",
 			},
 		});
-		if (decision.effect === "build-boundary") return await resetBoundaryResult(entries, ctx, decision, preSendHardReserve);
+		if (decision.effect === "build-boundary") return await resetBoundaryResult(entries, ctx, decision, preSendHardReserve, turnover);
 		if (aborted) restoreCommandInputs();
 		else if (event.outcome === "error" && decision.state.request.phase === "none") restoreCommandInputs(true);
 		control = decision.state;
@@ -376,18 +462,26 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 	});
 
 	pi.on("agent_end", (_event, ctx) => {
-		if (ctx.signal?.aborted && !pendingPreSendTrigger) clear();
+		if (ctx.signal?.aborted && !pendingPreSendTrigger && pendingUserReplays.length === 0) clear();
 	});
 	pi.on("agent_settled", () => {
 		const trigger = pendingPreSendTrigger;
+		const replays = pendingUserReplays;
 		clear();
-		if (trigger) {
+		if (replays.length > 0) {
+			for (let i = 0; i < replays.length; i++) {
+				pi.sendUserMessage(replays[i]!, {
+					...(i > 0 ? { deliverAs: "followUp" } : {}),
+					expandPromptTemplates: true,
+				});
+			}
+		} else if (trigger) {
 			pi.sendMessage(trigger, { triggerTurn: true });
 		}
 	});
-	pi.on("session_start", () => { clear(false); sessionActive = true; });
-	pi.on("session_tree", () => { clear(false); });
-	pi.on("session_shutdown", () => { clear(false); options.budget.clear(); sessionActive = false; });
+	pi.on("session_start", () => { failedTurnoverWindowId = undefined; clear(false); sessionActive = true; });
+	pi.on("session_tree", () => { failedTurnoverWindowId = undefined; clear(false); });
+	pi.on("session_shutdown", () => { failedTurnoverWindowId = undefined; clear(false); options.budget.clear(); sessionActive = false; });
 
 	return {
 		command(windowId: string, continueAfterReset: boolean, input?: CarriedInput) {
@@ -400,7 +494,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 			control = decision.state;
 			return decision.effect === "already-pending" ? "rollover_already_pending" : "rollover_requested";
 		},
-		hasPendingTrigger: () => pendingPreSendTrigger !== undefined,
+		hasPendingTrigger: () => pendingPreSendTrigger !== undefined || pendingUserReplays.length > 0,
 		clear,
 	};
 }

@@ -573,7 +573,12 @@ export async function runContextWithSystemHook(
 	return result;
 }
 
-export async function commitTurnEndBoundary(captured: Captured, sessionManager: SessionManager, ctx: ExtensionContext): Promise<{ entries: SessionBoundaryDraft[]; continue: boolean }> {
+export async function commitTurnEndBoundary(
+	captured: Captured,
+	sessionManager: SessionManager,
+	ctx: ExtensionContext,
+	options?: { stopReason?: "stop" | "toolUse" },
+): Promise<{ entries: SessionBoundaryDraft[]; continue: boolean }> {
 	let entries: SessionBoundaryDraft[] = [];
 	let shouldContinue = false;
 	const event: TurnEndEvent = {
@@ -584,7 +589,7 @@ export async function commitTurnEndBoundary(captured: Captured, sessionManager: 
 		outcome: "completed",
 		turnIndex: 0,
 		message: {
-			role: "assistant", content: [], stopReason: "stop", timestamp: Date.now(),
+			role: "assistant", content: [], stopReason: options?.stopReason ?? "stop", timestamp: Date.now(),
 			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 		} as unknown as AgentMessage,
