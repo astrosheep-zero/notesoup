@@ -1,15 +1,13 @@
-import { DEFAULT_BOOT_TOOL_NAMES } from "../../src/boot/text.js";
 import { remainingBudget, type ResolvedThresholds } from "../../src/budget/policy.js";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { convertToLlm, defineTool, type ExtensionAPI, type ExtensionContext, type SessionBoundaryDraft, type SettingsManager } from "@earendil-works/pi-coding-agent";
-import { GUIDANCE_TYPE, TURNOVER_TRIGGER_TYPE, WARNING_TYPE } from "./entries.js";
+import { TURNOVER_TRIGGER_TYPE, WARNING_TYPE } from "./entries.js";
 import { estimateContextTokens } from "./estimate.js";
-import { warningContent } from "./text.js";
+import { warningContent, type BrainCapacity } from "./text.js";
 import { readThresholdSettings, type ThresholdSettingsResolution } from "./thresholds.js";
 import { currentWindowId, hasWindowMessage, windowUsage } from "./window.js";
-import { tokenBudgetGuidance } from "../../src/budget/text.js";
 import { arrangeAnchoredReminders, type AnchorDetails } from "./anchored.js";
 import { output } from "./tool-result.js";
 
@@ -76,12 +74,10 @@ export function registerBudget(
 		const freshBudget = Math.max(0, contextWindow - reserve);
 		return inputTokensFor(content) <= Math.floor(freshBudget / 2);
 	};
-	let pendingGuidance: { windowId: string; content: string } | undefined;
 	let pendingWarning: { windowId: string; content: string } | undefined;
 	const notifiedWindows = new Set<string>();
 
 	const clearStaged = () => {
-		pendingGuidance = undefined;
 		pendingWarning = undefined;
 	};
 	const resetForTransition = () => {
@@ -92,20 +88,16 @@ export function registerBudget(
 	};
 
 	const consumeTurnEnd = (ctx: ExtensionContext, anchorEntryId: string): SessionBoundaryDraft[] => {
-		const staged = [
-			pendingGuidance ? { ...pendingGuidance, customType: GUIDANCE_TYPE } : undefined,
-			pendingWarning ? { ...pendingWarning, customType: WARNING_TYPE } : undefined,
-		];
+		const staged = pendingWarning;
 		clearStaged();
-		const windowId = currentWindowId(ctx);
-		const drafts = staged.filter((draft): draft is NonNullable<typeof draft> => draft !== undefined && draft.windowId === windowId);
-		return drafts.map((draft) => ({
-			type: "custom_message" as const,
-			customType: draft.customType,
-			content: draft.content,
+		if (!staged || staged.windowId !== currentWindowId(ctx)) return [];
+		return [{
+			type: "custom_message",
+			customType: WARNING_TYPE,
+			content: staged.content,
 			display: false,
 			details: { anchorEntryId } satisfies AnchorDetails,
-		}));
+		}];
 	};
 
 	pi.on("session_start", (_event, ctx) => { cap = undefined; resetForTransition(); if (isEnabled(ctx)) thresholdsFor(ctx); });
@@ -121,37 +113,27 @@ export function registerBudget(
 			if (!extra) return messages === event.messages ? undefined : { messages };
 			return { messages: [...messages, { role: "custom" as const, ...extra, display: false, timestamp: Date.now() }] };
 		};
-		// Each crossing reaches the model in the request that crosses it, with the count
-		// measured for that request, and persists the same text at its successful turn_end.
-		// Without automatic reset nothing gets cleared, so there is nothing to remind about.
+		// The warning reaches the model in the request that crosses the threshold and
+		// persists the same text at its successful turn_end.
+		// Without automatic reset nothing gets cleared, so there is nothing to warn about.
 		if (!automaticResetEnabled(ctx)) return result();
 		const last = event.messages.at(-1);
 		if (last?.role === "custom" && last.customType === TURNOVER_TRIGGER_TYPE) return result();
 		const remaining = remainingTokens(ctx, cap);
 		if (remaining === null) return result();
 		const windowId = currentWindowId(ctx);
-		const { reminder, warning, reserve } = thresholdsFor(ctx);
-		if (remaining <= warning) {
-			if (hasWindowMessage(ctx, WARNING_TYPE)) return result();
-			// The critical close-out starts at reserve + runway, not at the hard reserve.
-			// Another request in the same turn re-sends the staged text instead of re-measuring.
-			pendingGuidance = undefined;
-			if (pendingWarning?.windowId !== windowId) pendingWarning = { windowId, content: warningContent() };
-			// Notify when injected, not after tools finish or a reset has already committed.
-			// An aborted request does not undo the low-budget condition or repeat the toast.
-			if (!notifiedWindows.has(windowId)) {
-				notifiedWindows.add(windowId);
-				ctx.ui.notify("🥣 Brain almost full", "warning");
-			}
-			return result({ customType: WARNING_TYPE, content: pendingWarning.content });
+		const { warning } = thresholdsFor(ctx);
+		if (remaining > warning || hasWindowMessage(ctx, WARNING_TYPE)) return result();
+		// The warning starts at reserve + runway, not at the hard reserve.
+		// Another request in the same turn re-sends the staged text instead of re-measuring.
+		if (pendingWarning?.windowId !== windowId) pendingWarning = { windowId, content: warningContent() };
+		// Notify when injected, not after tools finish or a reset has already committed.
+		// An aborted request does not undo the low-budget condition or repeat the toast.
+		if (!notifiedWindows.has(windowId)) {
+			notifiedWindows.add(windowId);
+			ctx.ui.notify("🥣 Brain almost full", "warning");
 		}
-		if (hasWindowMessage(ctx, WARNING_TYPE) || pendingWarning?.windowId === windowId) return result();
-		if (hasWindowMessage(ctx, GUIDANCE_TYPE)) return result();
-		if (pendingGuidance?.windowId !== windowId) {
-			if (remaining > reminder) return result();
-			pendingGuidance = { windowId, content: tokenBudgetGuidance(remainingBudget(remaining, reserve) ?? 0, DEFAULT_BOOT_TOOL_NAMES.wipe) };
-		}
-		return result({ customType: GUIDANCE_TYPE, content: pendingGuidance.content });
+		return result({ customType: WARNING_TYPE, content: pendingWarning.content });
 	});
 
 	pi.registerTool(defineTool({
@@ -176,6 +158,13 @@ export function registerBudget(
 		consumeTurnEnd,
 		/** The same room before the hard-reserve wipe the model sees; null when usage is unknown. */
 		statusFor: (ctx: ExtensionContext) => ({ remaining: remainingBudget(remainingTokens(ctx, cap), thresholdsFor(ctx).reserve), cap }),
+		/** Active-window used/usable tokens before the hard-reserve wipe, or undefined when unknown. */
+		capacityFor: (ctx: ExtensionContext): BrainCapacity | undefined => {
+			const usage = windowUsage(ctx);
+			if (!usage || usage.tokens === null || !Number.isFinite(usage.tokens) || usage.tokens < 0) return undefined;
+			const limit = Math.max(0, Math.min(usage.contextWindow, cap ?? Infinity) - thresholdsFor(ctx).reserve);
+			return Number.isFinite(limit) && limit > 0 ? { used: Math.round(usage.tokens), limit } : undefined;
+		},
 		/** Runtime-only cap; reserve and all warning margins keep their existing meanings. */
 		setCap: (value: number | undefined, ctx: ExtensionContext): string | undefined => {
 			const reserve = thresholdsFor(ctx).reserve;

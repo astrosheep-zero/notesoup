@@ -4,9 +4,8 @@ import test from "node:test";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
 import { Check } from "typebox/value";
-import { DEFAULT_REMINDER_MARGIN_TOKENS, DEFAULT_RESERVE_TOKENS } from "../src/budget/constants.js";
-import { tokenBudgetGuidance } from "../src/budget/text.js";
-import { GUIDANCE_TYPE, RESET_MARKER_TYPE, WARNING_TYPE } from "../plugins/pi/entries.js";
+import { DEFAULT_RESERVE_TOKENS, WARNING_RUNWAY_TOKENS } from "../src/budget/constants.js";
+import { RESET_MARKER_TYPE, WARNING_TYPE } from "../plugins/pi/entries.js";
 import { deriveThresholds } from "../src/budget/policy.js";
 import { parseContextCap } from "../src/budget/cap.js";
 import { readThresholdSettings } from "../plugins/pi/thresholds.js";
@@ -32,24 +31,24 @@ import { installExtensionTestHooks } from "./helpers/extension-test-environment.
 const testEnvironment = installExtensionTestHooks("notesoup-integration");
 const explicitBudgetSettings = {
 	compaction: { enabled: true, reserveTokens: 16_384 },
-	notesoup: { reminderMarginTokens: 24_576, warningRunwayTokens: 16_384 },
+	notesoup: { warningRunwayTokens: 20_480 },
 };
 
 test("budget derivation preserves defaults and validates overrides independently", () => {
 	assert.deepEqual(deriveThresholds(32_768, {}), {
-		thresholds: { reserve: 32_768, reminder: 57_344, warning: 49_152 }, warnings: [],
+		thresholds: { reserve: 32_768, warning: 53_248 }, warnings: [],
 	});
 	assert.deepEqual(deriveThresholds(32_768, { reserveTokens: 8192, warningRunwayTokens: "16384" }), {
-		thresholds: { reserve: 8192, reminder: 32_768, warning: 24_576 }, warnings: [],
+		thresholds: { reserve: 8192, warning: 24_576 }, warnings: [],
 	});
-	const invalid = deriveThresholds(32_768, { reserveTokens: 0, warningRunwayTokens: 1.5, reminderMarginTokens: -1 });
+	const invalid = deriveThresholds(32_768, { reserveTokens: 0, warningRunwayTokens: 1.5 });
 	assert.deepEqual(invalid.thresholds, deriveThresholds(32_768, {}).thresholds);
-	assert.equal(invalid.warnings.length, 3);
-	for (const key of ["reserveTokens", "warningRunwayTokens", "reminderMarginTokens"]) {
+	assert.equal(invalid.warnings.length, 2);
+	for (const key of ["reserveTokens", "warningRunwayTokens"]) {
 		assert.equal(invalid.warnings.filter((warning) => warning.includes(`notesoup.${key}`)).length, 1);
 	}
 	assert.deepEqual(deriveThresholds(32_768, { reserveTokens: 8192, warningRunwayTokens: null }).thresholds,
-		{ reserve: 8192, reminder: 32_768, warning: 24_576 }, "an invalid runway does not discard a valid reserve");
+		{ reserve: 8192, warning: 28_672 }, "an invalid runway does not discard a valid reserve");
 });
 
 test("context caps accept whole tokens and decimal k/m suffixes without lossy rounding", () => {
@@ -79,7 +78,7 @@ test("Pi cap controls warning, reported room and hard wipe, without changing the
 		assert.equal((await runCommand(captured, "notesoup", invalid, at(0)))[0]?.type, "error");
 		assert.equal(await room(), 83_616, "invalid caps leave the previous cap intact");
 	}
-	const warning = await runContextHook(captured, at(67_232));
+	const warning = await runContextHook(captured, at(63_136));
 	assert.equal((warning?.messages[0] as { customType?: string })?.customType, WARNING_TYPE);
 	assert.equal(await room(at(83_615)), 1);
 	assert.equal((await commitTurnEndBoundary(captured, sm, at(83_615), { stopReason: "toolUse" })).entries.some((e) => e.type === "custom" && e.customType === RESET_MARKER_TYPE), false);
@@ -99,7 +98,7 @@ test("Pi cap controls warning, reported room and hard wipe, without changing the
 test("Pi budget settings merge per key without changing native compaction settings or enablement", async () => {
 	const fixture = settingsFixture({
 		reserveTokens: 32_768,
-		global: { notesoup: { reserveTokens: 12_000, warningRunwayTokens: 20_000, reminderMarginTokens: 24_576 } },
+		global: { notesoup: { reserveTokens: 12_000, warningRunwayTokens: 20_000 } },
 		project: { notesoup: { reserveTokens: 8192 } },
 	});
 	const sm = manager();
@@ -107,13 +106,13 @@ test("Pi budget settings merge per key without changing native compaction settin
 	const sdk = SettingsManager.create(fixture.cwd, fixture.agentDir, { projectTrusted: true });
 	const native = sdk.getCompactionSettings();
 	assert.deepEqual(readThresholdSettings(ctx, sdk), {
-		thresholds: { reserve: 8192, reminder: 32_768, warning: 28_192 }, automatic: true, warnings: [],
+		thresholds: { reserve: 8192, warning: 28_192 }, automatic: true, warnings: [],
 	});
 	assert.deepEqual(sdk.getCompactionSettings(), native, "notesoup reserve does not mutate Pi's reserve or other compaction settings");
 	writeJson(join(fixture.cwd, ".pi", "settings.json"), { notesoup: { warningRunwayTokens: 4096, reserveTokens: 0 } });
 	const reloaded = SettingsManager.create(fixture.cwd, fixture.agentDir, { projectTrusted: true });
 	const invalid = readThresholdSettings(ctx, reloaded);
-	assert.deepEqual(invalid.thresholds, { reserve: 32_768, reminder: 57_344, warning: 36_864 }, "invalid project reserve falls back to native, not the global notesoup reserve; project runway wins");
+	assert.deepEqual(invalid.thresholds, { reserve: 32_768, warning: 36_864 }, "invalid project reserve falls back to native, not the global notesoup reserve; project runway wins");
 	assert.equal(invalid.warnings.length, 1);
 	assert.match(invalid.warnings[0]!, /notesoup.reserveTokens/);
 
@@ -129,15 +128,13 @@ test("Pi budget settings merge per key without changing native compaction settin
 });
 
 test("Pi warning, reported room, and hard wipe use the notesoup reserve override", async () => {
-	const fixture = settingsFixture({ reserveTokens: 32_768, global: { notesoup: { reserveTokens: 8192, warningRunwayTokens: 16_384, reminderMarginTokens: 24_576 } } });
+	const fixture = settingsFixture({ reserveTokens: 32_768, global: { notesoup: { reserveTokens: 8192, warningRunwayTokens: 16_384 } } });
 	const sm = manager();
 	appendText(sm, "user", "ongoing work");
 	const captured = makeExtension(sm);
 	await runHandlers(captured, "session_tree", {}, context(sm, undefined, undefined, true, fixture.cwd));
 	const at = (remaining: number) => context(sm, undefined, { tokens: 200_000 - remaining, percent: 0, contextWindow: 200_000 }, true, fixture.cwd);
-	const early = await runContextHook(captured, at(24_577));
-	assert.equal((early?.messages[0] as { customType?: string })?.customType, GUIDANCE_TYPE, "no warning above reserve + runway");
-	assert.equal((early?.messages[0] as { content?: string })?.content, tokenBudgetGuidance(16_385, "empty_brain"), "guidance subtracts the overridden reserve");
+	assert.equal(await runContextHook(captured, at(24_577)), undefined, "nothing injected above reserve + runway");
 	const warning = await runContextHook(captured, at(24_576));
 	assert.equal((warning?.messages[0] as { customType?: string })?.customType, WARNING_TYPE, "warn at 8192 + 16384, not native reserve + runway");
 	const room = async (remaining: number) => resultJson<{ remaining_tokens: number }>(await call(captured, "get_context_remaining", {}, at(remaining))).remaining_tokens;
@@ -150,47 +147,26 @@ test("Pi warning, reported room, and hard wipe use the notesoup reserve override
 	assert.equal(hard.entries.filter((entry) => entry.type === "custom" && entry.customType === RESET_MARKER_TYPE).length, 1, "hard wipe at the overridden reserve");
 });
 
-test("low-budget guidance and warning persist at turn_end, once per active window", async () => {
-	const sessionManager = manager();
-	const captured = makeExtension(sessionManager, SettingsManager.inMemory(explicitBudgetSettings));
-	const low = context(sessionManager, undefined, { tokens: 165_000, percent: 82.5, contextWindow: 200_000 });
-	const guidance = await runContextHook(captured, low);
-	assert.deepEqual(guidance?.messages.map((message) => (message as { customType?: string }).customType), [GUIDANCE_TYPE], "guidance reaches the crossing request");
-	assert.equal((guidance?.messages[0] as { content?: string }).content, tokenBudgetGuidance(18_616, "empty_brain"), "the reminder reports room to the reserve, not to the warning");
-	assert.equal(captured.sent.length, 0, "guidance does not trigger a detached turn");
-	const guidanceBoundary = await commitTurnEndBoundary(captured, sessionManager, low);
-	assert.equal(guidanceBoundary.entries.filter((entry) => entry.type === "custom_message" && entry.customType === GUIDANCE_TYPE).length, 1);
-	assert.equal(sessionManager.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === GUIDANCE_TYPE).length, 1);
-	assert.equal(await runContextHook(captured, low), undefined, "the same window does not repeat guidance");
-
-	const warningContext = context(sessionManager, undefined, { tokens: 199_000, percent: 99.5, contextWindow: 200_000 });
-	const warning = await runContextHook(captured, warningContext);
-	assert.equal(warning?.messages.length, 1, "the warning is visible in the current provider request");
-	assert.equal((warning?.messages[0] as { customType?: string }).customType, WARNING_TYPE);
-	const warningBoundary = await commitTurnEndBoundary(captured, sessionManager, warningContext);
-	assert.equal(warningBoundary.entries.filter((entry) => entry.type === "custom_message" && entry.customType === WARNING_TYPE).length, 1);
-	assert.equal(sessionManager.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === WARNING_TYPE).length, 1);
-});
-
-test("early guidance stays silent and the final warning notifies immediately once", async () => {
+test("budget warning notifies immediately once and persists at turn_end, once per active window", async () => {
 	const sm = manager();
 	const captured = makeExtension(sm, SettingsManager.inMemory(explicitBudgetSettings));
-	const early = context(sm, undefined, { tokens: 165_000, percent: 82.5, contextWindow: 200_000 });
-	assert.equal((await runContextHook(captured, early))?.messages.length, 1, "early guidance reaches the crossing request");
-	await commitTurnEndBoundary(captured, sm, early);
-	await runHandlers(captured, "agent_settled", {}, early);
-	assert.equal(noticesOf(early).filter((notice) => notice.type === "warning").length, 0, "early model guidance has no UI toast");
-	assert.equal(sm.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === GUIDANCE_TYPE).length, 1, "early guidance remains durable for the model");
+	const above = context(sm, undefined, { tokens: 163_135, percent: 81.5, contextWindow: 200_000 });
+	assert.equal(await runContextHook(captured, above), undefined, "nothing injected above reserve + warning runway");
+	assert.equal(noticesOf(above).length, 0);
 
-	const final = context(sm, undefined, { tokens: 181_000, percent: 90.5, contextWindow: 200_000 });
-	const warning = await runContextHook(captured, final);
-	assert.equal((warning?.messages[0] as { customType?: string } | undefined)?.customType, WARNING_TYPE);
-	assert.equal(noticesOf(final).filter((notice) => notice.type === "warning").length, 1, "notify at injection, before any turn_end");
-	await runContextHook(captured, final);
-	await commitTurnEndBoundary(captured, sm, final);
-	await runHandlers(captured, "turn_start", {}, final);
-	await runHandlers(captured, "agent_settled", {}, final);
-	assert.equal(noticesOf(final).filter((notice) => notice.type === "warning").length, 1, "repeated injection and commit do not notify again");
+	const crossing = context(sm, undefined, { tokens: 163_136, percent: 81.6, contextWindow: 200_000 });
+	const warning = await runContextHook(captured, crossing);
+	assert.deepEqual(warning?.messages.map((message) => (message as { customType?: string }).customType), [WARNING_TYPE]);
+	assert.equal(captured.sent.length, 0, "warning does not trigger a detached turn");
+	assert.equal(noticesOf(crossing).filter((notice) => notice.type === "warning").length, 1, "notify at injection, before any turn_end");
+	await runContextHook(captured, crossing);
+	const warningBoundary = await commitTurnEndBoundary(captured, sm, crossing);
+	assert.equal(warningBoundary.entries.filter((entry) => entry.type === "custom_message" && entry.customType === WARNING_TYPE).length, 1);
+	assert.equal(sm.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === WARNING_TYPE).length, 1);
+	await runHandlers(captured, "turn_start", {}, crossing);
+	await runHandlers(captured, "agent_settled", {}, crossing);
+	assert.equal(noticesOf(crossing).filter((notice) => notice.type === "warning").length, 1, "repeated injection and commit do not notify again");
+	assert.equal(await runContextHook(captured, crossing), undefined, "the same window does not repeat the warning");
 });
 
 test("get_context_remaining declares its output and returns matching structured and text values", async () => {
@@ -236,9 +212,10 @@ test("the reported room ends at the hard reserve, clamps at zero, and preserves 
 	assert.equal(await readBudget(72_563, false), 111_053, "session start reloads the global reserve when the project is untrusted");
 });
 
-test("absent notesoup key or margins reproduce the default reminder threshold at Pi's default reserve", async () => {
+test("absent notesoup key or margins reproduce the default warning threshold at Pi's default reserve", async () => {
 	assert.equal(DEFAULT_RESERVE_TOKENS, 16_384);
-	assert.equal(DEFAULT_RESERVE_TOKENS + DEFAULT_REMINDER_MARGIN_TOKENS, 40_960);
+	assert.equal(WARNING_RUNWAY_TOKENS, 20_480);
+	assert.equal(DEFAULT_RESERVE_TOKENS + WARNING_RUNWAY_TOKENS, 36_864);
 
 	for (const [label, options] of [
 		["absent key", { global: {} }],
@@ -252,39 +229,39 @@ test("absent notesoup key or margins reproduce the default reminder threshold at
 		await runHandlers(captured, "session_tree", {}, context(sm, undefined, undefined, true, fixture.cwd));
 		const window = 200_000;
 		const at = (remaining: number) => context(sm, undefined, { tokens: window - remaining, percent: 0, contextWindow: window }, true, fixture.cwd);
-		const first = at(40_961);
-		assert.equal(await runContextHook(captured, first), undefined, `${label}: nothing injected above the default reminder`);
-		assert.equal(sentOf(captured, GUIDANCE_TYPE).length, 0, `${label}: no guidance above the default reminder`);
-		const crossing = at(40_960);
-		assert.equal((await runContextHook(captured, crossing))?.messages.length, 1, `${label}: default reminder crossing reaches the request`);
-		await commitTurnEndBoundary(captured, sm, crossing);
-		assert.equal(sm.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === GUIDANCE_TYPE).length, 1, `${label}: default reminder fires`);
+		const first = at(36_865);
+		assert.equal(await runContextHook(captured, first), undefined, `${label}: nothing injected above the default warning`);
+		assert.equal(sentOf(captured, WARNING_TYPE).length, 0, `${label}: no warning above the default threshold`);
 		assert.equal(noticesOf(first).length, 0, `${label}: valid defaults warn nobody`);
+		const crossing = at(36_864);
+		assert.deepEqual((await runContextHook(captured, crossing))?.messages.map((message) => (message as { customType?: string }).customType), [WARNING_TYPE], `${label}: default warning crossing reaches the request`);
+		await commitTurnEndBoundary(captured, sm, crossing);
+		assert.equal(sm.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === WARNING_TYPE).length, 1, `${label}: default warning fires`);
 	}
 });
 
-test("project notesoup reminder margin and reserve override global per key", async () => {
+test("project notesoup warning runway and reserve override global per key", async () => {
 	const fixture = settingsFixture({
 		reserveTokens: 20_000,
-		global: { [NOTESOUP_SETTINGS_KEY]: { reminderMarginTokens: 30_000 } },
-		project: { compaction: { reserveTokens: 50_000 }, [NOTESOUP_SETTINGS_KEY]: { reminderMarginTokens: 40_000 } },
+		global: { [NOTESOUP_SETTINGS_KEY]: { warningRunwayTokens: 30_000 } },
+		project: { compaction: { reserveTokens: 50_000 }, [NOTESOUP_SETTINGS_KEY]: { warningRunwayTokens: 40_000 } },
 	});
-	// Project reserve wins: reminder = 50000 + 40000 (project margin).
+	// Project reserve wins: warning = 50000 + 40000 (project runway).
 	const sm = manager();
 	const captured = makeExtension(sm);
 	await runHandlers(captured, "session_tree", {}, context(sm, undefined, undefined, true, fixture.cwd));
 	const window = 300_000;
 	const at = (remaining: number) => context(sm, undefined, { tokens: window - remaining, percent: 0, contextWindow: window }, true, fixture.cwd);
-	assert.equal(await runContextHook(captured, at(90_001)), undefined, "nothing injected above the project-derived reminder");
-	assert.equal(sentOf(captured, GUIDANCE_TYPE).length, 0);
+	assert.equal(await runContextHook(captured, at(90_001)), undefined, "nothing injected above the project-derived warning");
+	assert.equal(sentOf(captured, WARNING_TYPE).length, 0);
 	const crossing = at(90_000);
-	assert.equal((await runContextHook(captured, crossing))?.messages.length, 1, "project-derived reminder crossing reaches the request");
+	assert.deepEqual((await runContextHook(captured, crossing))?.messages.map((message) => (message as { customType?: string }).customType), [WARNING_TYPE], "project-derived warning crossing reaches the request");
 	await commitTurnEndBoundary(captured, sm, crossing);
-	assert.equal(sm.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === GUIDANCE_TYPE).length, 1, "project reminder margin wins");
+	assert.equal(sm.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === WARNING_TYPE).length, 1, "project warning runway wins");
 });
 
-test("an invalid reminder margin degrades to its default with one warning and never throws", async () => {
-	const fixture = settingsFixture({ global: { [NOTESOUP_SETTINGS_KEY]: { reminderMarginTokens: 0 } } });
+test("an invalid warning runway degrades to its default with one warning and never throws", async () => {
+	const fixture = settingsFixture({ global: { [NOTESOUP_SETTINGS_KEY]: { warningRunwayTokens: 0 } } });
 	const sm = manager();
 	const captured = makeExtension(sm);
 	const ctx = context(sm, undefined, undefined, true, fixture.cwd);
@@ -292,30 +269,30 @@ test("an invalid reminder margin degrades to its default with one warning and ne
 	const notices = noticesOf(ctx).filter((notice) => notice.type === "warning");
 	assert.equal(notices.length, 1, "one warning for the offending key");
 	assert.equal(notices[0]?.type, "warning");
-	assert.match(notices[0]?.message ?? "", /reminderMarginTokens/);
+	assert.match(notices[0]?.message ?? "", /warningRunwayTokens/);
 	assert.match(notices[0]?.message ?? "", /using the default/);
 	assert.equal(/\d+\s*k?\s*(remaining|tokens)/i.test(notices[0]?.message ?? ""), false, "UI notices do not expose token counts");
 
 	const window = 200_000;
 	const at = (remaining: number) => context(sm, undefined, { tokens: window - remaining, percent: 0, contextWindow: window }, true, fixture.cwd);
-	// The degraded reminder is Pi's default reserve + default margin = 40960.
-	assert.equal(await runContextHook(captured, at(40_961)), undefined, "nothing injected above the degraded reminder");
-	const crossing = at(40_960);
-	assert.equal((await runContextHook(captured, crossing))?.messages.length, 1, "degraded reminder uses its default");
+	// The degraded warning is Pi's default reserve + default runway = 36864.
+	assert.equal(await runContextHook(captured, at(36_865)), undefined, "nothing injected above the degraded warning");
+	const crossing = at(36_864);
+	assert.deepEqual((await runContextHook(captured, crossing))?.messages.map((message) => (message as { customType?: string }).customType), [WARNING_TYPE], "degraded warning uses its default");
 	await commitTurnEndBoundary(captured, sm, crossing);
-	assert.equal(sm.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === GUIDANCE_TYPE).length, 1, "the degraded reminder is persisted once");
-	assert.equal(noticesOf(ctx).filter((notice) => notice.type === "warning").length, 1, "warning stays one-time across handler calls");
+	assert.equal(sm.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === WARNING_TYPE).length, 1, "the degraded warning is persisted once");
+	assert.equal(noticesOf(ctx).filter((notice) => notice.type === "warning").length, 1, "settings warning stays one-time across handler calls");
 });
 
-test("the warning supersedes the early reminder when usage jumps across both thresholds", async () => {
+test("persisted warning is not re-injected after reload", async () => {
 	const sm = manager();
 	appendText(sm, "user", "ongoing work");
 	const captured = makeExtension(sm, SettingsManager.inMemory(explicitBudgetSettings));
-	const ctx = context(sm, undefined, { tokens: 199_000, percent: 99.5, contextWindow: 200_000 }, false);
+	const ctx = context(sm, undefined, { tokens: 170_000, percent: 85, contextWindow: 200_000 }, false);
 	const warningResult = await runContextHook(captured, ctx);
 	assert.deepEqual(warningResult?.messages.map((message) => (message as { customType?: string }).customType), [WARNING_TYPE]);
 	await commitTurnEndBoundary(captured, sm, ctx);
 	const reloaded = makeExtension(sm, SettingsManager.inMemory(explicitBudgetSettings));
-	await runHandlers(reloaded, "context", { messages: [] }, ctx);
-	assert.equal(reloaded.sent.length, 0, "persisted warning also suppresses a late reminder after reload");
+	assert.equal(await runContextHook(reloaded, ctx), undefined, "persisted warning suppresses duplicate injection after reload");
+	assert.equal(reloaded.sent.length, 0);
 });

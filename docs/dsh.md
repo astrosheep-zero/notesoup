@@ -30,15 +30,14 @@ The host-owned reset line is:
 resetAt = floor(min(contextWindow * thresholdRatio,
                     contextWindow - maxTokens - headroomTokens))
 reserve = contextWindow - resetAt
-warning = reserve + 16384
-reminder = reserve + reminderMarginTokens
+warning = reserve + warningRunwayTokens
 ```
 
-The defaults are `auto: true`, `thresholdRatio: 0.8`, `headroomTokens: 65536`, and `reminderMarginTokens: 24576`. For the example's **200000/8192/0.7/32768**, resetAt is **140000**, reserve **60000**, warning **76384** remaining, and reminder **84576** remaining. `get_context_remaining` and the numeric reminder report room to resetAt: physical remaining minus reserve, clamped at zero. The warning runway is included. Missing model capacity returns null. A profile with no positive reset budget fails with `BUDGET_CONFIG` and the numbers to fix. No independent percentage cutoff is added by notesoup.
+The defaults are `auto: true`, `thresholdRatio: 0.8`, `headroomTokens: 65536`, and `warningRunwayTokens: 20480`. For the example's **200000/8192/0.7/32768**, resetAt is **140000**, reserve **60000**, and warning **80480** remaining. `get_context_remaining` reports room to resetAt: physical remaining minus reserve, clamped at zero. The warning runway is included. Missing model capacity returns null. A profile with no positive reset budget fails with `BUDGET_CONFIG` and the numbers to fix. No independent percentage cutoff is added by notesoup.
 
 The adapter uses `tokenMeter.measure`, model context from `resolveModelInfo`, and the mounted engine's resolved `config`. Alpha.2 keeps an old provider-usage anchor across surface replacement; until the fresh window has a response, notesoup uses the meter's current `surfaceTokens` plus its public tool-schema estimator instead of that stale anchor.
 
-The reminder and close-out warning go through `agent.steer`. Close-out remains an instruction to write notes and call `empty_brain`; a normal stop alone does not consume the warning runway. `empty_brain` arms a reset after the entire tool batch. Independently, reaching the hard reserve resets at assembly or a successful stopping boundary and continues from the notes. Abort and ordinary errors drop the pending tool request. `auto: false` disables reminders and reserve resets while keeping explicit `empty_brain` and the listener installed.
+The close-out warning goes through `agent.steer`. Close-out remains an instruction to write notes and call `empty_brain`; a normal stop alone does not consume the warning runway. `empty_brain` arms a reset after the entire tool batch. Independently, reaching the hard reserve resets at assembly or a successful stopping boundary and continues from the notes. Abort and ordinary errors drop the pending tool request. `auto: false` disables budget warnings and reserve resets while keeping explicit `empty_brain` and the listener installed.
 
 ## What this does not promise
 

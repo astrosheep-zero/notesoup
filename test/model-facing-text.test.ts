@@ -3,23 +3,15 @@ import test from "node:test";
 import { DEFAULT_BOOT_TOOL_NAMES, NOTES_PROTOCOL_CLOSE_TAG, renderProtocolBlock } from "../src/boot/text.js";
 import { CLAUDE_COMMAND_NOTICE, CLAUDE_WARNING_PROMPT, claudeCommandWarningContent } from "../plugins/claude/src/text.js";
 import { COMMAND_NOTICE, PI_PRE_RESET_HINTS, commandWarningContent, warningContent } from "../plugins/pi/text.js";
-import { BETWEEN_TURNS_CONTINUATIONS, COUNTDOWN_LINE, FORCED_CONTINUATIONS, GUIDANCE_CLOSE_TAG, GUIDANCE_OPEN_TAG, NORMAL_CONTINUATIONS, WARNING_BODY, WARNING_CALL, WARNING_TIMING, selectContinuation, tokenBudgetGuidance } from "../src/budget/text.js";
-test("early guidance binds the remaining room and the host's reset tool", () => {
-	const guidance = tokenBudgetGuidance(1234, "forget_this");
-	assert.ok(guidance.startsWith(`${GUIDANCE_OPEN_TAG}\n`));
-	assert.ok(guidance.endsWith(`\n${GUIDANCE_CLOSE_TAG}`));
-	assert.match(guidance, /\b1234\b/);
-	assert.ok(guidance.includes("`forget_this`"));
-	assert.equal(guidance.includes("empty_brain"), false, "the default tool name must not leak through substitution");
-});
+import { BETWEEN_TURNS_CONTINUATIONS, COUNTDOWN_LINE, FORCED_CONTINUATIONS, GUIDANCE_CLOSE_TAG, GUIDANCE_OPEN_TAG, NORMAL_CONTINUATIONS, WARNING_BODY, WARNING_CALL, WARNING_TIMING, selectContinuation } from "../src/budget/text.js";
 
-test("the countdown closes the second-tier notice only, in both hosts", () => {
+test("the budget and manual warning notices share the handoff body and countdown across hosts", () => {
 	const pi = warningContent();
 	assert.ok(pi.startsWith(`${GUIDANCE_OPEN_TAG}\n`));
 	assert.ok(pi.endsWith(`\n${GUIDANCE_CLOSE_TAG}`));
 	assert.equal(pi, `${GUIDANCE_OPEN_TAG}\n${WARNING_TIMING}\n${WARNING_BODY}\n${WARNING_CALL}\n${COUNTDOWN_LINE}\n${GUIDANCE_CLOSE_TAG}`);
 	assert.equal(CLAUDE_WARNING_PROMPT, pi, "Pi and Claude receive identical copy");
-	assert.equal(pi.split(COUNTDOWN_LINE).length - 1, 1, "the second tier carries the countdown exactly once");
+	assert.equal(pi.split(COUNTDOWN_LINE).length - 1, 1, "the warning carries the countdown exactly once");
 	const prompted = commandWarningContent("/empty keep going");
 	assert.equal(prompted, `${GUIDANCE_OPEN_TAG}\n${COMMAND_NOTICE.prompted}\n${WARNING_BODY}\n${WARNING_CALL}\n${COUNTDOWN_LINE}\n${GUIDANCE_CLOSE_TAG}\n/empty keep going`);
 	assert.equal(commandWarningContent(), `${GUIDANCE_OPEN_TAG}\n${COMMAND_NOTICE.bare}\n${WARNING_BODY}\n${WARNING_CALL}\n${COUNTDOWN_LINE}\n${GUIDANCE_CLOSE_TAG}`);
@@ -27,7 +19,6 @@ test("the countdown closes the second-tier notice only, in both hosts", () => {
 	assert.equal(prompted.includes(PI_PRE_RESET_HINTS), false, "manual commands own reset timing");
 	assert.ok(CLAUDE_WARNING_PROMPT.endsWith(`\n${COUNTDOWN_LINE}\n${GUIDANCE_CLOSE_TAG}`));
 	assert.equal(prompted.includes(WARNING_TIMING), false, "manual requests replace the budget opening");
-	assert.equal(tokenBudgetGuidance(100, "empty_brain").includes(COUNTDOWN_LINE), false, "the first tier never counts down");
 	const claudeBare = claudeCommandWarningContent();
 	const claudePrompted = claudeCommandWarningContent("/empty keep going");
 	assert.equal(claudeBare, `${GUIDANCE_OPEN_TAG}\n${CLAUDE_COMMAND_NOTICE.bare}\n${WARNING_BODY}\n${WARNING_CALL}\n${COUNTDOWN_LINE}\n${GUIDANCE_CLOSE_TAG}`);
@@ -36,10 +27,12 @@ test("the countdown closes the second-tier notice only, in both hosts", () => {
 	assert.equal(claudeBare.includes(WARNING_TIMING), false, "Claude manual close-out omits budget timing");
 });
 
-test("only Pi's protocol explains that reset erases the human's view", () => {
+test("only Pi's protocol explains that reset erases the human's view and how markers work", () => {
 	const pi = renderProtocolBlock({ ...DEFAULT_BOOT_TOOL_NAMES, preResetHints: PI_PRE_RESET_HINTS });
-	assert.ok(pi.includes(`\n${PI_PRE_RESET_HINTS}\n${NOTES_PROTOCOL_CLOSE_TAG}`), "both hints end the protocol, before the closing tag");
+	assert.ok(pi.includes(`\n${PI_PRE_RESET_HINTS}\n${NOTES_PROTOCOL_CLOSE_TAG}`), "Pi hints end the protocol, before the closing tag");
 	assert.equal(pi.split(PI_PRE_RESET_HINTS).length - 1, 1, "the hints appear once");
+	assert.ok(pi.includes('<notesoup:marker seq="N" brain_capacity="used/limit" />'), "Pi protocol explains the marker format");
+	assert.match(pi, /each marker itself occupies that history seq/, "Pi protocol states that a marker occupies its own seq");
 	const renamed = renderProtocolBlock({ ...DEFAULT_BOOT_TOOL_NAMES, wipe: "forget_this", preResetHints: PI_PRE_RESET_HINTS });
 	assert.ok(renamed.includes(PI_PRE_RESET_HINTS.replaceAll("empty_brain", "forget_this")), "the hint follows the host's wipe binding");
 	assert.equal(renamed.includes("empty_brain"), false);

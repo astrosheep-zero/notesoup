@@ -54,5 +54,5 @@ export type { Operation, Renderer, TextWindow } from "./tools/result.js";
 // Budget: pure thresholds and the approved reset prose.
 export { deriveThresholds, remainingBudget } from "./budget/policy.js";
 export type { ResolvedThresholds } from "./budget/policy.js";
-export { selectContinuation, tokenBudgetGuidance, warningPrompt, WARNING_BODY } from "./budget/text.js";
+export { selectContinuation, warningPrompt, WARNING_BODY } from "./budget/text.js";
 export type { ContinuationOptions, ResetOrigin } from "./budget/text.js";

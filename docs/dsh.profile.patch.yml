@@ -27,7 +27,7 @@
         auto: true
         thresholdRatio: 0.7
         headroomTokens: 32768
-        reminderMarginTokens: 24576
+        warningRunwayTokens: 20480
         agentName: dsh
         # notesHome: /absolute/path/to/notes
     - id: notesoup

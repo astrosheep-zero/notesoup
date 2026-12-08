@@ -1,7 +1,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-agent";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
-import { COUNTDOWN_LINE, warningPrompt, tokenBudgetGuidance } from "../../src/budget/text.js";
+import { COUNTDOWN_LINE, warningPrompt } from "../../src/budget/text.js";
 import { measureBudget } from "./budget.js";
 import { BOOT_SECTION, restoreWarnings } from "./window.js";
 import { preflight } from "./engine.js";
@@ -12,7 +12,7 @@ export const inject = ["tools", "sessions", "systemPrompt", "llm", "tokenMeter",
 
 declare module "@deepseek-ai/dsh-llm" {
 	interface MessageSourceMap {
-		"notesoup-budget": { kind: "notesoup-budget"; windowId: string; phase: "reminder" | "warning" };
+		"notesoup-budget": { kind: "notesoup-budget"; windowId: string; phase: "warning" };
 		"notesoup-continuation": { kind: "notesoup-continuation" };
 	}
 }
@@ -39,14 +39,11 @@ export function apply(ctx: Context): void {
 		preflight(ctx);
 		if (!signal.aborted && engine.config.auto) {
 			const budget = await measureBudget(ctx, agent, engine.config, signal);
-			if (budget) {
+			if (budget && budget.remaining <= budget.warning) {
 				const state = engine.windows.get(agent.session);
-				const phase = budget.remaining <= budget.warning ? "warning" : budget.remaining <= budget.reminder ? "reminder" : undefined;
-				if (phase && !(phase === "warning" ? state.warned : state.reminded || state.warned)) {
-					const text = phase === "warning" ? `${warningPrompt()}\n${COUNTDOWN_LINE}` : tokenBudgetGuidance(budget.countdown, "empty_brain");
-					agent.steer(createUserMessage({ content: [{ type: "text", text }], source: { kind: "notesoup-budget", windowId: state.snapshot.windowId, phase } }));
-					if (phase === "warning") state.warned = true;
-					else state.reminded = true;
+				if (!state.warned) {
+					agent.steer(createUserMessage({ content: [{ type: "text", text: `${warningPrompt()}\n${COUNTDOWN_LINE}` }], source: { kind: "notesoup-budget", windowId: state.snapshot.windowId, phase: "warning" } }));
+					state.warned = true;
 				}
 			}
 		}

@@ -109,11 +109,14 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 		}
 		event.systemPromptOptions.sections.notesoup_tools = notesoupTools;
 		event.systemPromptOptions.sections.notesoup_protocol = `${renderProtocolBlock({ ...DEFAULT_BOOT_TOOL_NAMES, preResetHints: PI_PRE_RESET_HINTS }, agentSlug())}\n\n${MAPS_BLOCK}`;
-		maybeSendMarker(pi, ctx);
-		if (!currentReset(ctx) && !(event.messageType === "custom" && (event.message.customType === MANUAL_WIPE_TYPE || event.message.customType === TURNOVER_TRIGGER_TYPE))) {
-			const generation = lifecycleGeneration;
-			const boot = await buildLazyBoot(ctx, () => generation === lifecycleGeneration && isEnabled(ctx));
-			if (boot) return { message: boot };
+		const internalTrigger = event.messageType === "custom" && (event.message.customType === MANUAL_WIPE_TYPE || event.message.customType === TURNOVER_TRIGGER_TYPE);
+		if (!internalTrigger) {
+			if (!currentReset(ctx)) {
+				const generation = lifecycleGeneration;
+				const boot = await buildLazyBoot(ctx, () => generation === lifecycleGeneration && isEnabled(ctx));
+				if (boot) return { message: boot };
+			}
+			maybeSendMarker(pi, ctx, budget.capacityFor(ctx), { force: event.messageType === "user" });
 		}
 		return undefined;
 	});

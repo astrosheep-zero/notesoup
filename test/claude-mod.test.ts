@@ -291,22 +291,22 @@ function limitPoints(facts: unknown): { source: string; unit: string; autoCompac
 }
 
 // Claude compacts at min(floor((W-20000)*pct/100), W-20000-13000); warning math uses the old reset intermediate 8192 below
-// that and warns 16384 earlier. These are the numbers, not prose.
-const CLAUDE_200K = { native: 167_000, reset: 158_808, warn: 142_424 };
+// that and warns 20480 earlier. These are the numbers, not prose.
+const CLAUDE_200K = { native: 167_000, reset: 158_808, warn: 138_328 };
 
 test("Claude limits derive from Claude's own auto-compact point, never a fixed percent", () => {
   // (a) Claude's own threshold is the most faithful source, and the percent override can only lower it.
   const fromBreakdown = { usage: { tokens: 166_000, window: 200_000 }, breakdown: { autoCompactThreshold: 167_000, isAutoCompactEnabled: true } };
   assert.deepEqual(limitPoints(fromBreakdown), { source: "auto-compact", unit: "tokens", autoCompact: true, ...CLAUDE_200K });
   assert.deepEqual(limitPoints({ ...fromBreakdown, env: { pctOverride: "50" } }),
-    { source: "auto-compact", unit: "tokens", autoCompact: true, native: 90_000, reset: 81_808, warn: 65_424 }, "floor((167000+13000)*50/100)");
+    { source: "auto-compact", unit: "tokens", autoCompact: true, native: 90_000, reset: 81_808, warn: 61_328 }, "floor((167000+13000)*50/100)");
   assert.deepEqual(limitPoints({ ...fromBreakdown, env: { pctOverride: "96" } }), { source: "auto-compact", unit: "tokens", autoCompact: true, ...CLAUDE_200K }, "an override above the default cannot raise the point");
   for (const pctOverride of ["0", "101", "abc", ""])
     assert.deepEqual(limitPoints({ ...fromBreakdown, env: { pctOverride } }), { source: "auto-compact", unit: "tokens", autoCompact: true, ...CLAUDE_200K }, `pct ${pctOverride} is ignored`);
 
   // (b) The same point computed from the reported window, settings and environment.
   assert.deepEqual(limitPoints({ usage: { tokens: 960_000, window: 1_000_000 } }),
-    { source: "window", unit: "tokens", autoCompact: true, native: 967_000, reset: 958_808, warn: 942_424 });
+    { source: "window", unit: "tokens", autoCompact: true, native: 967_000, reset: 958_808, warn: 938_328 });
   assert.equal(limitPoints({ usage: { window: 1_000_000 }, settings: { autoCompactWindow: 500_000 } }).native, 467_000);
   assert.equal(limitPoints({
     usage: { window: 1_000_000 },
@@ -315,7 +315,7 @@ test("Claude limits derive from Claude's own auto-compact point, never a fixed p
     settings: { autoCompactWindow: 500_000, modelSettings: { "claude-opus-4-6": { autoCompactWindow: 300_000 } } },
   }).native, 267_000, "the smallest configured window wins");
 
-  for (const [pctOverride, native, warn] of [["65", 117_000, 92_424], ["75", 135_000, 110_424]] as const) {
+  for (const [pctOverride, native, warn] of [["65", 117_000, 88_328], ["75", 135_000, 106_328]] as const) {
     assert.equal(resolveClaudeLimits({ ...fromBreakdown, env: { pctOverride } }).warn, warn);
     const fallback = resolveClaudeLimits({ usage: { window: 200_000 }, env: { pctOverride, autoCompactWindow: "200000" } });
     assert.equal(fallback.source, "window");
@@ -326,17 +326,17 @@ test("Claude limits derive from Claude's own auto-compact point, never a fixed p
     assert.equal(resolveClaudeLimits({ usage: { window: 200_000 }, env: { pctOverride } }).native, 167_000);
   // Auto-compact off: the point moves to the hard window, and the margins stay.
   const offSettings = { usage: { tokens: 171_808, window: 200_000 }, settings: { autoCompactEnabled: false } };
-  assert.deepEqual(limitPoints({ ...offSettings, env: { pctOverride: "65" } }), { source: "window", unit: "tokens", autoCompact: false, native: 180_000, reset: 171_808, warn: 155_424 }, "disabled auto-compaction ignores pct");
-  assert.deepEqual(limitPoints(offSettings), { source: "window", unit: "tokens", autoCompact: false, native: 180_000, reset: 171_808, warn: 155_424 });
-  assert.deepEqual(limitPoints({ usage: { window: 200_000 }, env: { disableAutoCompact: "1" } }), { source: "window", unit: "tokens", autoCompact: false, native: 180_000, reset: 171_808, warn: 155_424 });
-  assert.deepEqual(limitPoints({ usage: { window: 200_000 }, breakdown: { isAutoCompactEnabled: false } }), { source: "window", unit: "tokens", autoCompact: false, native: 180_000, reset: 171_808, warn: 155_424 });
-  assert.deepEqual(limitPoints({ usage: { window: 200_000 }, breakdown: { autoCompactThreshold: 167_000, isAutoCompactEnabled: false } }), { source: "window", unit: "tokens", autoCompact: false, native: 180_000, reset: 171_808, warn: 155_424 }, "an off session ignores a stale threshold");
+  assert.deepEqual(limitPoints({ ...offSettings, env: { pctOverride: "65" } }), { source: "window", unit: "tokens", autoCompact: false, native: 180_000, reset: 171_808, warn: 151_328 }, "disabled auto-compaction ignores pct");
+  assert.deepEqual(limitPoints(offSettings), { source: "window", unit: "tokens", autoCompact: false, native: 180_000, reset: 171_808, warn: 151_328 });
+  assert.deepEqual(limitPoints({ usage: { window: 200_000 }, env: { disableAutoCompact: "1" } }), { source: "window", unit: "tokens", autoCompact: false, native: 180_000, reset: 171_808, warn: 151_328 });
+  assert.deepEqual(limitPoints({ usage: { window: 200_000 }, breakdown: { isAutoCompactEnabled: false } }), { source: "window", unit: "tokens", autoCompact: false, native: 180_000, reset: 171_808, warn: 151_328 });
+  assert.deepEqual(limitPoints({ usage: { window: 200_000 }, breakdown: { autoCompactThreshold: 167_000, isAutoCompactEnabled: false } }), { source: "window", unit: "tokens", autoCompact: false, native: 180_000, reset: 171_808, warn: 151_328 }, "an off session ignores a stale threshold");
 
   // (c) No window, no breakdown: the same reserves expressed on the classic 200K window.
   const percent = limitPoints({});
   assert.equal(percent.source, "percent");
   assert.equal(percent.unit, "percent");
-  assert.ok(Math.abs(percent.native - 83.5) < 1e-9 && Math.abs(percent.reset - 79.404) < 1e-9 && Math.abs(percent.warn - 71.212) < 1e-9, "83.5 / 79.4 / 71.2 on 200K");
+  assert.ok(Math.abs(percent.native - 83.5) < 1e-9 && Math.abs(percent.reset - 79.404) < 1e-9 && Math.abs(percent.warn - 69.164) < 1e-9, "83.5 / 79.4 / 69.2 on 200K");
   for (const facts of [
     { env: { pctOverride: "50" } },
     { settings: { autoCompactEnabled: false }, env: { pctOverride: "10" } },
@@ -360,7 +360,7 @@ test("Claude limits derive from Claude's own auto-compact point, never a fixed p
 
 test("Claude caps the capacity before deriving the same warning and hard points", () => {
   const facts = { usage: { window: 200_000 }, breakdown: { autoCompactThreshold: 167_000 }, capTokens: 100_000 };
-  assert.deepEqual(limitPoints(facts), { source: "window", unit: "tokens", autoCompact: true, native: 67_000, reset: 58_808, warn: 42_424 });
+  assert.deepEqual(limitPoints(facts), { source: "window", unit: "tokens", autoCompact: true, native: 67_000, reset: 58_808, warn: 38_328 });
   assert.equal(resolveClaudeLimits({ ...facts, capTokens: 1_000_000 }).reset, 158_808, "a cap never enlarges the model window");
   assert.equal(resolveClaudeLimits({ usage: { window: 64_000 }, capTokens: 100_000 }).reset, 22_808, "a smaller model keeps its own limit");
   assert.equal(resolveClaudeLimits({ ...facts, breakdown: { autoCompactThreshold: 50_000 } }).reset, 41_808, "an earlier native hard point still wins");
@@ -385,7 +385,7 @@ test("Claude helper resolves limits across the boundary and never throws on nons
   assert.equal(resolved.native, 167_000);
   assert.equal(resolved.reset, 167_000 - DEFAULT_CLAUDE_RESET_MARGIN_TOKENS);
   assert.equal(DEFAULT_CLAUDE_RESET_MARGIN_TOKENS, 8_192);
-  assert.equal(WARNING_RUNWAY_TOKENS, 16_384);
+  assert.equal(WARNING_RUNWAY_TOKENS, 20_480);
   const nonsense = JSON.parse(await handleLine(JSON.stringify({ op: "limits", facts: "nonsense" }))) as { ok: boolean; result: { unit: string; warn: number } };
   assert.equal(nonsense.ok, true);
   assert.equal(nonsense.result.unit, "percent");
@@ -1024,7 +1024,7 @@ test("Claude warnings read the public nested breakdown and apply pct even withou
     const { host, invoke } = await retainedFixture(t);
     const env = host.env.get;
     host.env.get = async name => name === "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" ? "65" : name === "CLAUDE_CODE_AUTO_COMPACT_WINDOW" ? "200000" : env(name);
-    let tokens = 92_423;
+    let tokens = 88_327;
     host.session.usage = async options => ({ context: {
       tokens, window: 200_000,
       ...(options?.breakdown ? { breakdown: { autoCompactThreshold: threshold, isAutoCompactEnabled: true, model: "claude" } } : {}),
@@ -1121,7 +1121,7 @@ test("Claude Mod keeps warning timing when auto-compact is off without clearing 
   const handlers = new Map<string, HookHandler>();
   (await loadHookModule(t)).register((event, handler) => handlers.set(event, handler));
   const invoke = (name: string, e: Record<string, unknown> = {}) => handlers.get(name)!(host, e, async () => ({}));
-  let tokens = 155_423;
+  let tokens = 151_327;
   let compactions = 0;
   host.session.usage = async () => ({ context: { tokens, window: 200_000 } });
   host.command.run = async ({ args }) => { compactions++; await nativeCompaction(host, handlers, args); return {}; };
@@ -1130,8 +1130,8 @@ test("Claude Mod keeps warning timing when auto-compact is off without clearing 
   await invoke("turn.complete", turnComplete());
   const submit = () => handlers.get("prompt.submit")!(host, { text: "continue" }, async e => e) as Promise<{ context?: string[] }>;
   assert.equal((await submit()).context, undefined);
-  tokens = 155_424;
-  assert.deepEqual((await submit()).context, [CLAUDE_WARNING_PROMPT], "the hard-window warning point stays 180000 - 8192 - 16384");
+  tokens = 151_328;
+  assert.deepEqual((await submit()).context, [CLAUDE_WARNING_PROMPT], "the hard-window warning point stays 180000 - 8192 - 20480");
   assert.equal(compactions, 0);
   await invoke("turn.start");
   tokens = 171_808;
@@ -1304,7 +1304,7 @@ async function retainedFixture(t: test.TestContext) {
 
 test("Claude runtime cap warns and clears at a safe main batch boundary, then survives the reset", async (t) => {
   const { host, invoke, handlers } = await retainedFixture(t);
-  let tokens: number | undefined = 42_423, window = 200_000, resets = 0;
+  let tokens: number | undefined = 38_327, window = 200_000, resets = 0;
   const prompts: string[] = [];
   const settings = { autoCompactWindow: 200_000 };
   host.settings.read = async () => settings;
@@ -1324,7 +1324,7 @@ test("Claude runtime cap warns and clears at a safe main batch boundary, then su
     assert.match((await cap("cap")).text, /100,000/, "a refused cap keeps the previous one");
   }
   assert.equal((await invoke("tool.call", { tool: "Read" }) as { context?: string[] }).context, undefined);
-  tokens = 42_424;
+  tokens = 38_328;
   assert.deepEqual((await invoke("tool.call", { tool: "Read" }) as { context?: string[] }).context, [CLAUDE_WARNING_PROMPT]);
   tokens = 58_807;
   await invoke("turn.start", { turnId: "main" });
@@ -1766,7 +1766,7 @@ test("Claude session.end gives /clear, /resume and /branch a fresh boot and iden
   for (const action of ["clear", "resume", "branch"]) {
     await t.test(action, async (t) => {
       const { host, invoke, context } = await retainedFixture(t);
-      host.session.usage = async () => ({ context: { tokens: 142_424, window: 200_000 } });
+      host.session.usage = async () => ({ context: { tokens: 138_328, window: 200_000 } });
       assert.deepEqual((await invoke("prompt.submit", { text: "continue" }, {}, async (e) => e) as { context: string[] }).context, [CLAUDE_WARNING_PROMPT], "the old window has already warned");
       await invoke("turn.start");
       await invoke("command.run", { command: "empty" });

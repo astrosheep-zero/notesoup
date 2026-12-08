@@ -1,8 +1,8 @@
-import { DEFAULT_REMINDER_MARGIN_TOKENS, WARNING_RUNWAY_TOKENS } from "./constants.js";
+import { WARNING_RUNWAY_TOKENS } from "./constants.js";
 import { positiveInteger } from "./parse.js";
 import { NOTESOUP_SETTINGS_KEY } from "../settings.js";
 
-export type ResolvedThresholds = { reminder: number; reserve: number; warning: number };
+export type ResolvedThresholds = { reserve: number; warning: number };
 
 /**
  * Derive notesoup thresholds from the host reserve and optional notesoup overrides.
@@ -19,9 +19,8 @@ export function deriveThresholds(reserveTokens: number, settings: Record<string,
 		return fallback;
 	};
 	const reserve = resolve("reserveTokens", reserveTokens);
-	const reminderMargin = resolve("reminderMarginTokens", DEFAULT_REMINDER_MARGIN_TOKENS);
 	const warningRunway = resolve("warningRunwayTokens", WARNING_RUNWAY_TOKENS);
-	return { thresholds: { reminder: reserve + reminderMargin, reserve, warning: reserve + warningRunway }, warnings };
+	return { thresholds: { reserve, warning: reserve + warningRunway }, warnings };
 }
 
 /** Room before the hard-reserve wipe; unknown usage stays unknown. */

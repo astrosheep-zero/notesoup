@@ -53,22 +53,13 @@ export function warningPrompt(): string {
 	return `${WARNING_TIMING}\n${WARNING_BODY}\n${WARNING_CALL}`;
 }
 
-/** Pi and Claude deliver exactly the same second-tier notice. */
+/** Pi and Claude deliver exactly the same budget warning notice. */
 export function warningNotice(): string {
 	return `${GUIDANCE_OPEN_TAG}\n${warningPrompt()}\n${COUNTDOWN_LINE}\n${GUIDANCE_CLOSE_TAG}`;
 }
 
 /**
- * The last line of the second-tier notice: it stops at 2 because the wipe lands at the end of the
- * turn, not on a timer. The first-tier guidance never carries it.
+ * The last line of the warning notice: it stops at 2 because the wipe lands at the end of the
+ * turn, not on a timer.
  */
 export const COUNTDOWN_LINE = "Brain emptied in 3… 2…";
-
-/**
- * First-tier low-budget reminder. The measured remaining count is frozen into
- * the text at the crossing that fires it, so each persisted copy is a snapshot true
- * at write time; get_context_remaining remains the live source for the current figure.
- */
-export function tokenBudgetGuidance(remaining: number, wipeTool: string): string {
-	return `${GUIDANCE_OPEN_TAG}\nAbout ${remaining} tokens of room left. When it runs out, this brain is wiped, and everything in it is obliterated.\nLuckily, your notes stay.\nSo while there's still room, go update them.\nIf the moment feels right, you can also call \`${wipeTool}\` yourself. Anything you say to the human right before calling it disappears too.\n${GUIDANCE_CLOSE_TAG}`;
-}

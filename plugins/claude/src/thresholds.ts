@@ -28,7 +28,7 @@ const MIN_POINT_PERCENT = 0.1;
 /**
  * The percent fallback assumes the classic 200K model window: it is reached only when
  * `usage()` reports no window and no breakdown, and it reproduces the token maths below
- * on that window (about 83.5% / 79.4% / 71.2%).
+ * on that window (about 83.5% / 79.4% / 69.2%).
  */
 const ASSUMED_WINDOW_TOKENS = 200_000;
 

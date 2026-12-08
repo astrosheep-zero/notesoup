@@ -21,7 +21,7 @@ import {
 	type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import notesoup, { createNotesoup } from "../plugins/pi/extension.js";
-import { BOOT_TYPE, CARRIED_INPUT_TYPE, CONTINUATION_TYPE, ENABLED_TYPE, GUIDANCE_TYPE, MANUAL_WIPE_TYPE, MARKER_TYPE, RESET_LAST_WORD_TYPE, RESET_MARKER_TYPE, WARNING_TYPE } from "../plugins/pi/entries.js";
+import { BOOT_TYPE, CARRIED_INPUT_TYPE, CONTINUATION_TYPE, ENABLED_TYPE, MANUAL_WIPE_TYPE, MARKER_TYPE, RESET_LAST_WORD_TYPE, RESET_MARKER_TYPE, WARNING_TYPE } from "../plugins/pi/entries.js";
 import { historyFromSession } from "../plugins/pi/history.js";
 import { MARKER_INTERVAL } from "../plugins/pi/marker.js";
 import { NOTESOUP_TOOL_NAMES, rootWindowId } from "../plugins/pi/window.js";
@@ -288,47 +288,108 @@ function assertFreshRequest(fixture: Fixture, requestIndex: number, oldSentinel:
 	assert.deepEqual(continuationLinesIn(body).length, 1, "the fresh window carries exactly one reset paragraph");
 }
 
-test("real AgentSession: turn-end markers reach tool continuations and allow one-turn lag when steering crosses the interval", async () => {
-	for (const seedCount of [MARKER_INTERVAL - 4, MARKER_INTERVAL - 7]) {
-		let starts = 0;
-		let fixture!: Fixture;
-		fixture = await openFixture({
-			compactionEnabled: false,
-			hook: (pi, getSession) => {
-				pi.on("before_agent_start", () => { starts++; });
-				pi.on("tool_call", async () => { await getSession().steer("MARKER_MID_RUN_USER"); });
-			},
-			script: (request) => request === 1
-				? assistant(fixture, [{ type: "toolCall", id: "marker-tool", name: "get_context_remaining", arguments: {} }], "toolUse")
-				: assistant(fixture, [{ type: "text", text: "steered input handled" }]),
-		});
-		try {
-			// Seed the root boot explicitly so the marker interval starts at a stable anchor;
-			// lazy boot placement is covered by its own tests below.
-			fixture.sessionManager.appendCustomMessageEntry(BOOT_TYPE, "seed boot", false, { windowId: rootWindowId(fixture.sessionManager.getSessionId()) });
-			for (let i = 0; i < seedCount; i++) fixture.sessionManager.appendMessage(assistant(fixture, [{ type: "text", text: "seed" }]));
-			await fixture.session.prompt("MARKER_INITIAL_USER");
-			await fixture.session.waitForIdle();
-			assert.equal(starts, 1);
-			assert.equal(fixture.requests.length, 2, "the marker does not create another model request");
-			assert.equal(text(fixture.requests[0]).includes("notesoup:marker"), false);
-			assert.equal(text(fixture.requests[1]).includes("notesoup:marker"), seedCount === MARKER_INTERVAL - 4);
-			assert.equal(text(fixture.requests[1]).split("MARKER_MID_RUN_USER").length - 1, 1);
-			const branch = fixture.sessionManager.getBranch();
-			const markers = branch.filter((entry) => entry.type === "custom_message" && entry.customType === MARKER_TYPE);
-			assert.equal(markers.length, 1);
-			const marker = markers[0]!;
-			const markerIndex = branch.indexOf(marker);
-			const userIndex = branch.findIndex((entry) => entry.type === "message" && entry.message.role === "user" && JSON.stringify(entry.message.content).includes("MARKER_MID_RUN_USER"));
-			assert.equal(markerIndex < userIndex, seedCount === MARKER_INTERVAL - 4, "a steering-only threshold crossing is marked after its response");
-			assert.ok(branch.slice(0, markerIndex).some((entry) => entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolCallId === "marker-tool"));
-			const projection = historyFromSession({ sessionManager: fixture.sessionManager });
-			const addressed = projection.windows.flatMap((window) => window.items).find((item) => item.text.includes("<notesoup:marker"));
-			assert.ok(addressed);
-			assert.deepEqual(marker.type === "custom_message" ? marker.details : undefined, { seq: addressed.seq });
-		} finally {
-			fixture.close();
+test("real AgentSession: markers land before steered and idle user input as well as every interval during tool loops", async () => {
+	let starts = 0;
+	let fixture!: Fixture;
+	fixture = await openFixture({
+		compactionEnabled: false,
+		hook: (pi, getSession) => {
+			pi.on("before_agent_start", () => { starts++; });
+			pi.on("tool_call", async () => { await getSession().steer("MARKER_MID_RUN_USER"); });
+		},
+		script: (request) => {
+			if (request === 1) return assistant(fixture, [{ type: "toolCall", id: "marker-tool", name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(10_000) });
+			if (request === 2) return assistant(fixture, [{ type: "text", text: "steered input handled" }], "stop", { usage: usage(12_000) });
+			return assistant(fixture, [{ type: "text", text: "idle follow-up handled" }], "stop", { usage: usage(14_000) });
+		},
+	});
+	try {
+		await fixture.session.prompt("MARKER_INITIAL_USER");
+		await fixture.session.waitForIdle();
+		assert.equal(starts, 1);
+		assert.equal(fixture.requests.length, 2, "the marker does not create another model request");
+		const hasMarkerMessage = (req: AgentContext | undefined) =>
+			req?.messages.some((message) => message.role !== "system" && JSON.stringify(message).includes("<notesoup:marker seq=")) ?? false;
+		assert.equal(hasMarkerMessage(fixture.requests[0]), false, "no redundant marker right after fresh boot");
+		assert.equal(hasMarkerMessage(fixture.requests[1]), true, "steered user input is preceded by a marker");
+		assert.equal(text(fixture.requests[1]).split("MARKER_MID_RUN_USER").length - 1, 1);
+
+		await fixture.session.prompt("MARKER_IDLE_USER");
+		await fixture.session.waitForIdle();
+		assert.equal(starts, 2);
+		const branch = fixture.sessionManager.getBranch();
+		const markers = branch.filter((entry) => entry.type === "custom_message" && entry.customType === MARKER_TYPE);
+		assert.equal(markers.length, 2, "both steered and idle user messages receive a marker");
+		const steeredMarkerIndex = branch.indexOf(markers[0]!);
+		const steeredUserIndex = branch.findIndex((entry) => entry.type === "message" && entry.message.role === "user" && JSON.stringify(entry.message.content).includes("MARKER_MID_RUN_USER"));
+		assert.ok(steeredMarkerIndex > 0 && steeredMarkerIndex < steeredUserIndex, "steered marker sits directly before the steered user message");
+		assert.ok(branch.slice(0, steeredMarkerIndex).some((entry) => entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolCallId === "marker-tool"));
+
+		const idleMarkerIndex = branch.indexOf(markers[1]!);
+		const idleUserIndex = branch.findIndex((entry) => entry.type === "message" && entry.message.role === "user" && JSON.stringify(entry.message.content).includes("MARKER_IDLE_USER"));
+		assert.equal(idleMarkerIndex + 1, idleUserIndex, "idle marker sits directly before the idle user message");
+
+		const projection = historyFromSession({ sessionManager: fixture.sessionManager });
+		const addressed = projection.windows.flatMap((window) => window.items).filter((item) => item.text.includes("<notesoup:marker"));
+		assert.equal(addressed.length, 2);
+		for (let i = 0; i < 2; i++) {
+			const marker = markers[i]!;
+			assert.deepEqual(marker.type === "custom_message" ? marker.details : undefined, { seq: addressed[i]!.seq });
+			assert.match(addressed[i]!.text, new RegExp(`^<notesoup:marker seq="${addressed[i]!.seq}" brain_capacity="\\d+/67232" />$`));
 		}
+	} finally {
+		fixture.close();
+	}
+
+	// Autonomous tool loop without user speech still stamps once MARKER_INTERVAL active-branch seqs elapse.
+	let loop!: Fixture;
+	const toolTurns = Math.ceil(MARKER_INTERVAL / 3);
+	loop = await openFixture({
+		compactionEnabled: false,
+		script: (request) => request <= toolTurns
+			? assistant(loop, [{ type: "toolCall", id: `loop-${request}`, name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(10_000 + request * 500) })
+			: assistant(loop, [{ type: "text", text: "loop done" }], "stop", { usage: usage(20_000) }),
+	});
+	try {
+		await loop.session.prompt("START_AUTONOMOUS_LOOP");
+		await loop.session.waitForIdle();
+		const loopMarkers = loop.sessionManager.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === MARKER_TYPE);
+		assert.equal(loopMarkers.length, 1, "one periodic marker lands during a long tool loop");
+		assert.equal(loop.requests.at(-1)?.messages.some((message) => message.role !== "system" && JSON.stringify(message).includes("<notesoup:marker seq=")), true, "the periodic marker reaches the next tool-loop request");
+	} finally {
+		loop.close();
+	}
+
+	// A follow-up queued during a multi-step tool loop waits until the loop stops, so it stamps once right before delivery — never on earlier tool turns.
+	let followUp!: Fixture;
+	let queuedFollowUp = false;
+	followUp = await openFixture({
+		compactionEnabled: false,
+		hook: (pi, getSession) => {
+			pi.on("tool_call", async () => {
+				if (queuedFollowUp) return;
+				queuedFollowUp = true;
+				await getSession().followUp("MARKER_QUEUED_FOLLOWUP");
+			});
+		},
+		script: (request) => {
+			if (request === 1) return assistant(followUp, [{ type: "toolCall", id: "fu-1", name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(10_000) });
+			if (request === 2) return assistant(followUp, [{ type: "toolCall", id: "fu-2", name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(12_000) });
+			if (request === 3) return assistant(followUp, [{ type: "text", text: "tools done" }], "stop", { usage: usage(14_000) });
+			return assistant(followUp, [{ type: "text", text: "follow-up handled" }], "stop", { usage: usage(16_000) });
+		},
+	});
+	try {
+		await followUp.session.prompt("START_WITH_FOLLOWUP");
+		await followUp.session.waitForIdle();
+		const fuBranch = followUp.sessionManager.getBranch();
+		const fuMarkers = fuBranch.filter((entry) => entry.type === "custom_message" && entry.customType === MARKER_TYPE);
+		assert.equal(fuMarkers.length, 1, "queued follow-up stamps once when delivered, not on every tool turn");
+		const fuMarkerIndex = fuBranch.indexOf(fuMarkers[0]!);
+		const fuUserIndex = fuBranch.findIndex((entry) => entry.type === "message" && entry.message.role === "user" && JSON.stringify(entry.message.content).includes("MARKER_QUEUED_FOLLOWUP"));
+		assert.equal(fuMarkerIndex + 1, fuUserIndex, "the follow-up marker sits directly before the delivered follow-up");
+	} finally {
+		followUp.close();
 	}
 });
 
@@ -486,88 +547,61 @@ text({ marker: "HISTORY_SMOKE" });
 	}
 });
 
-test("real AgentSession: aborted early guidance retries silently", async () => {
-	let fixture!: Fixture;
-	fixture = await openFixture({
-		script: (request) => assistant(fixture, [{ type: "text", text: `response ${request}` }], request === 2 ? "aborted" : "stop", { usage: usage(50_000) }),
-	});
-	try {
-		const guidance = () => fixture.sessionManager.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === GUIDANCE_TYPE);
-		await fixture.session.prompt("Establish usage below the reminder line.");
-		await fixture.session.waitForIdle();
-		assert.equal(guidance().length, 0);
-		await fixture.session.prompt("Abort this low-budget request.");
-		await fixture.session.waitForIdle();
-		assert.equal(guidance().length, 0, "an aborted turn does not commit early guidance");
-		assert.equal(fixture.notices.length, 0, "early guidance never notifies");
-		await fixture.session.prompt("Retry successfully.");
-		await fixture.session.waitForIdle();
-		assert.equal(guidance().length, 1, "the successful retry commits the model guidance");
-		assert.equal(fixture.notices.length, 0, "committed early guidance stays UI-silent");
-		await fixture.session.prompt("Continue in the same window.");
-		await fixture.session.waitForIdle();
-		assert.equal(guidance().length, 1);
-		assert.equal(fixture.notices.length, 0, "later turns cannot toast the early reminder");
-	} finally {
-		fixture.close();
-	}
-});
-
-test("real AgentSession: no low-budget guidance while automatic reset is disabled", async () => {
+test("real AgentSession: no budget warning while automatic reset is disabled", async () => {
 	let fixture!: Fixture;
 	fixture = await openFixture({
 		compactionEnabled: false,
 		script: (request) => assistant(fixture, [{ type: "text", text: `response ${request}` }], "stop", { usage: usage(62_000) }),
 	});
 	try {
-		for (const prompt of ["Establish usage below the reminder line.", "Cross the reminder line."]) {
+		for (const prompt of ["Establish usage below the warning line.", "Cross the warning line."]) {
 			await fixture.session.prompt(prompt);
 			await fixture.session.waitForIdle();
 		}
-		const guidance = fixture.sessionManager.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === GUIDANCE_TYPE);
-		assert.equal(guidance.length, 0, "nothing will be cleared, so nothing is announced");
+		const warnings = fixture.sessionManager.getBranch().filter((entry) => entry.type === "custom_message" && entry.customType === WARNING_TYPE);
+		assert.equal(warnings.length, 0, "nothing will be cleared, so nothing is announced");
 	} finally {
 		fixture.close();
 	}
 });
 
-test("real AgentSession: early guidance reaches its crossing request and later requests keep one copy in place", async () => {
+test("real AgentSession: budget warning reaches its crossing request and later requests keep one copy in place", async () => {
 	let fixture!: Fixture;
 	const contexts: string[][] = [];
 	fixture = await openFixture({
 		script: (request, context) => {
-			contexts.push((context?.messages ?? []).map((message) => JSON.stringify(message).includes(GUIDANCE_OPEN_TAG) ? GUIDANCE_TYPE : message.role));
-			// 62k of 100k leaves ~38k: below the reminder line (40,960), above the warning (32,768).
-			return assistant(fixture, [{ type: "text", text: `response ${request}` }], "stop", { usage: usage(62_000) });
+			contexts.push((context?.messages ?? []).map((message) => JSON.stringify(message).includes(GUIDANCE_OPEN_TAG) ? WARNING_TYPE : message.role));
+			// 60k of 100k leaves 40k: below the warning line (53,248), above the reserve (32,768).
+			return assistant(fixture, [{ type: "text", text: `response ${request}` }], "stop", { usage: usage(60_000) });
 		},
 	});
 	try {
-		await fixture.session.prompt("Establish usage below the reminder line.");
+		await fixture.session.prompt("Establish usage below the warning line.");
 		await fixture.session.waitForIdle();
-		await fixture.session.prompt("Cross the reminder line.");
+		await fixture.session.prompt("Cross the warning line.");
 		await fixture.session.waitForIdle();
 		await fixture.session.prompt("Continue in the same window.");
 		await fixture.session.waitForIdle();
 		const crossing = contexts[1]!;
-		assert.equal(crossing.filter((type) => type === GUIDANCE_TYPE).length, 1, "the crossing request carries the reminder");
-		assert.equal(crossing.at(-1), GUIDANCE_TYPE, "the reminder follows the crossing user message");
+		assert.equal(crossing.filter((type) => type === WARNING_TYPE).length, 1, "the crossing request carries the warning");
+		assert.equal(crossing.at(-1), WARNING_TYPE, "the warning follows the crossing user message");
 		const later = contexts[2]!;
-		assert.equal(later.filter((type) => type === GUIDANCE_TYPE).length, 1, "later requests carry exactly one copy");
+		assert.equal(later.filter((type) => type === WARNING_TYPE).length, 1, "later requests carry exactly one copy");
 		assert.deepEqual(later.slice(0, crossing.length), crossing, "the durable copy sits where the crossing request had it");
-		assert.equal(later[crossing.length], "assistant", "the anchor reply directly follows the reminder");
+		assert.equal(later[crossing.length], "assistant", "the anchor reply directly follows the warning");
 	} finally {
 		fixture.close();
 	}
 });
 
-test("real AgentSession: a final warning notifies before the response, even if aborted, without repeating on retry", async () => {
+test("real AgentSession: a budget warning notifies before the response, even if aborted, without repeating on retry", async () => {
 	let fixture!: Fixture;
 	fixture = await openFixture({
 		compactionEnabled: true,
 		script: (request, context) => {
-			if (request === 1) return assistant(fixture, [{ type: "toolCall", id: "abort-budget-probe-1", name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(50_000) });
+			if (request === 1) return assistant(fixture, [{ type: "toolCall", id: "abort-budget-probe-1", name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(40_000) });
 			if (request === 2) return assistant(fixture, [{ type: "toolCall", id: "abort-budget-probe-2", name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(60_000) });
-			assert.ok(text(context).includes(WARNING_JSON), "the final warning reaches the model on both attempts");
+			assert.ok(text(context).includes(WARNING_JSON), "the warning reaches the model on both attempts");
 			assert.equal(fixture.notices.length, 1, "the UI is notified before the model responds, once across retries");
 			return assistant(fixture, [{ type: "text", text: `response ${request}` }], request === 3 ? "aborted" : "stop", { usage: usage(60_000) });
 		},
@@ -595,7 +629,7 @@ test("real AgentSession: final warning survives its reset boundary and notifies 
 	fixture = await openFixture({
 		compactionEnabled: true,
 		script: (request, context) => {
-			if (request === 1) return assistant(fixture, [{ type: "toolCall", id: "final-budget-probe-1", name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(50_000) });
+			if (request === 1) return assistant(fixture, [{ type: "toolCall", id: "final-budget-probe-1", name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(40_000) });
 			if (request === 2) return assistant(fixture, [{ type: "toolCall", id: "final-budget-probe-2", name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(60_000) });
 			if (request === 3) {
 				assert.ok(text(context).includes(WARNING_JSON), "the final warning reaches the model");
@@ -885,25 +919,25 @@ test("real AgentSession: TUI clean final answer stays visible, rolls over cleanl
 	fixture = await openFixture({
 		mode: "tui",
 		skillPaths: [skillDir],
-		defaultReserveTokens: 80_000,
+		defaultReserveTokens: 75_000,
 		script: (request, context) => {
-			if (request === 1) return assistant(fixture, [{ type: "text", text: "VISIBLE_FINAL_ANSWER" }], "stop", { usage: usage(80_000) });
+			if (request === 1) return assistant(fixture, [{ type: "text", text: "VISIBLE_FINAL_ANSWER" }], "stop", { usage: usage(75_000) });
 			if (request === 2) {
 				assertFreshRequest(fixture, 1, "VISIBLE_FINAL_ANSWER");
 				assert.ok(text(context).includes("NEXT_HUMAN_FOLLOWUP"), "next human prompt reaches the fresh window directly");
 				assert.ok(context.messages.some((message) => message.role === "user" && Array.isArray(message.content) && message.content.some((block) => block.type === "image")), "attached image crosses cleanly");
-				// Just 500 tokens above reserve (remaining = 80_500 > 80_000), so the next ~1k-token message pushes over reserve.
-				return assistant(fixture, [{ type: "text", text: "NEAR_RESERVE_ANSWER" }], "stop", { usage: usage(19_500) });
+				// Just 500 tokens above reserve (remaining = 75_500 > 75_000), so the next ~1k-token message pushes over reserve.
+				return assistant(fixture, [{ type: "text", text: "NEAR_RESERVE_ANSWER" }], "stop", { usage: usage(24_500) });
 			}
 			if (request === 3) {
 				assertFreshRequest(fixture, 2, "NEAR_RESERVE_ANSWER");
 				assert.ok(text(context).includes("BOUNDARY_PUSH_"), "normal message pushing past reserve rolls over cleanly into the fresh window instead of burying itself in history");
-				return assistant(fixture, [{ type: "text", text: "BEFORE_SKILL_ANSWER" }], "stop", { usage: usage(80_000) });
+				return assistant(fixture, [{ type: "text", text: "BEFORE_SKILL_ANSWER" }], "stop", { usage: usage(75_000) });
 			}
 			if (request === 4) {
 				assertFreshRequest(fixture, 3, "BEFORE_SKILL_ANSWER");
 				assert.ok(text(context).includes("SKILL_BODY_EXPANDED_TOKEN"), "/skill commands expand cleanly after TUI between-turns turnover");
-				return assistant(fixture, [{ type: "text", text: "AFTER_SKILL_ANSWER" }], "stop", { usage: usage(80_000) });
+				return assistant(fixture, [{ type: "text", text: "AFTER_SKILL_ANSWER" }], "stop", { usage: usage(75_000) });
 			}
 			assert.equal(request, 5, "oversized prompt falls back to pre-send history reset without extra provider call");
 			assertFreshRequest(fixture, 4, "DEFERRED_OVERSIZED_");
@@ -2046,7 +2080,7 @@ test("real AgentSession: warning precedes a durable checkpoint, including failed
 					assert.ok(text(context).includes(GUIDANCE_OPEN_TAG), "the warning remains in its hidden guidance wrapper");
 					assert.ok(text(context).includes(WARNING_JSON), "the shared close-out warning reaches the provider before checkpoint choice");
 				}
-				if (request === 1) return assistant(fixture, [{ type: "toolCall", id: "budget-probe-1", name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(50_000) });
+				if (request === 1) return assistant(fixture, [{ type: "toolCall", id: "budget-probe-1", name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(40_000) });
 				if (request === 2) return assistant(fixture, [{ type: "toolCall", id: "budget-probe-2", name: "get_context_remaining", arguments: {} }], "toolUse", { usage: usage(60_000) });
 				if (request === 3 && scenario !== "ignored-warning") return assistant(fixture, [{ type: "toolCall", id: "checkpoint", name: "notes_write", arguments: {
 					address: scenario === "write-error" ? "../invalid.md" : "checkpoint.md",
@@ -2060,8 +2094,7 @@ test("real AgentSession: warning precedes a durable checkpoint, including failed
 			await fixture.session.prompt(`WARNING_${scenario.toUpperCase()}_SENTINEL`);
 			await fixture.session.waitForIdle();
 			const branch = fixture.sessionManager.getBranch();
-			assert.equal(branch.filter((entry) => entry.type === "custom_message" && entry.customType === GUIDANCE_TYPE).length, 1, "one early reminder is durable");
-			assert.equal(branch.filter((entry) => entry.type === "custom_message" && entry.customType === WARNING_TYPE).length, 1, "one critical warning is durable");
+			assert.equal(branch.filter((entry) => entry.type === "custom_message" && entry.customType === WARNING_TYPE).length, 1, "one budget warning is durable");
 			const noteFile = join(fixture.notesRoot, "pi", "session", fixture.sessionManager.getSessionId(), "checkpoint.md");
 			if (scenario === "checkpoint") {
 				assert.equal(resetMarkers(fixture).length, 1);
@@ -2162,7 +2195,7 @@ test("real AgentSession: /notesoup off strips teaching, skills and tools, surviv
 				assert.equal(skills.includes("<name>notesoup-guide</name>"), false, "notesoup-guide skill is stripped");
 				assert.equal(skills.includes("<name>dream</name>"), false, "notesoup dream skill is stripped");
 				assert.deepEqual(getCurrentTools(context.messages), [], "all 12 notesoup tools leave the projection");
-				for (const type of [BOOT_TYPE, MARKER_TYPE, GUIDANCE_TYPE, WARNING_TYPE, CONTINUATION_TYPE, RESET_LAST_WORD_TYPE, MANUAL_WIPE_TYPE]) {
+				for (const type of [BOOT_TYPE, MARKER_TYPE, "notesoup/guidance", WARNING_TYPE, CONTINUATION_TYPE, RESET_LAST_WORD_TYPE, MANUAL_WIPE_TYPE]) {
 					assert.equal(customTypes.includes(type), false, `${type} is stripped while off`);
 				}
 				assert.ok(customTypes.includes(CARRIED_INPUT_TYPE), "carried human input survives");
@@ -2186,7 +2219,7 @@ test("real AgentSession: /notesoup off strips teaching, skills and tools, surviv
 		await fixture.session.prompt("FIRST_TURN_SENTINEL");
 		await fixture.session.waitForIdle();
 		assert.equal(bootEntries(fixture).length, 1);
-		for (const type of [MARKER_TYPE, GUIDANCE_TYPE, WARNING_TYPE, CONTINUATION_TYPE, RESET_LAST_WORD_TYPE, MANUAL_WIPE_TYPE, CARRIED_INPUT_TYPE]) {
+		for (const type of [MARKER_TYPE, "notesoup/guidance", WARNING_TYPE, CONTINUATION_TYPE, RESET_LAST_WORD_TYPE, MANUAL_WIPE_TYPE, CARRIED_INPUT_TYPE]) {
 			fixture.sessionManager.appendCustomMessageEntry(type, `${type}-sentinel`, false);
 		}
 		await fixture.session.prompt("/notesoup off");

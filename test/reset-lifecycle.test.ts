@@ -16,7 +16,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { SessionManager as Manager } from "@earendil-works/pi-coding-agent";
 import notesoup from "../plugins/pi/extension.js";
-import { BOOT_TYPE, CARRIED_INPUT_TYPE, CONTINUATION_TYPE, GUIDANCE_TYPE, RESET_LAST_WORD_TYPE, RESET_MARKER_TYPE } from "../plugins/pi/entries.js";
+import { BOOT_TYPE, CARRIED_INPUT_TYPE, CONTINUATION_TYPE, RESET_LAST_WORD_TYPE, RESET_MARKER_TYPE, WARNING_TYPE } from "../plugins/pi/entries.js";
 import { MANUAL_WIPE_TYPE } from "../plugins/pi/entries.js";
 import { assertBootHistory, toolContext } from "./helpers/extension.js";
 import { FORCED_CONTINUATIONS, NORMAL_CONTINUATIONS } from "../src/budget/text.js";
@@ -468,7 +468,7 @@ test("reset construction failure preserves incoming and budget drafts without co
 		hasPendingMessages: () => false,
 		ui: { notify: (message: string, type?: string) => notices.push({ message, type }) },
 	} as unknown as ExtensionContext;
-	const budgetDraft: SessionBoundaryDraft = { type: "custom_message", customType: GUIDANCE_TYPE, content: "budget draft", display: false };
+	const budgetDraft: SessionBoundaryDraft = { type: "custom_message", customType: WARNING_TYPE, content: "budget draft", display: false };
 	const lifecycle = registerResetLifecycle(api, {
 		isEnabled: () => true,
 		budget: {
@@ -499,7 +499,7 @@ test("reset seq is captured before asynchronous construction and counts only con
 	const api = { on(name: string, handler: Handler) { handlers.set(name, handler); } } as unknown as ExtensionAPI;
 	const ctx = { sessionManager: h.sessionManager, model: undefined, hasPendingMessages: () => false, ui: { notify() {} } } as unknown as ExtensionContext;
 	const targetId = h.sessionManager.appendMessage({ role: "user", content: "recorded", timestamp: Date.now() });
-	const budgetDraft: SessionBoundaryDraft = { type: "custom_message", customType: GUIDANCE_TYPE, content: "pending budget", display: false };
+	const budgetDraft: SessionBoundaryDraft = { type: "custom_message", customType: WARNING_TYPE, content: "pending budget", display: false };
 	const incoming: SessionBoundaryDraft[] = [
 		{ type: "custom", customType: "foreign/metadata" },
 		{ type: "context_edit", targetId, replacement: null },
@@ -901,7 +901,7 @@ test("a committed reset places incoming and budget drafts before marker -> boot 
 		hasPendingMessages: () => false,
 		ui: { notify() {} },
 	} as unknown as ExtensionContext;
-	const budgetDraft: SessionBoundaryDraft = { type: "custom_message", customType: GUIDANCE_TYPE, content: "budget draft", display: false };
+	const budgetDraft: SessionBoundaryDraft = { type: "custom_message", customType: WARNING_TYPE, content: "budget draft", display: false };
 	const lifecycle = registerResetLifecycle(api, {
 		isEnabled: () => true,
 		budget: {
@@ -925,7 +925,7 @@ test("a committed reset places incoming and budget drafts before marker -> boot 
 	});
 	assert.deepEqual(customTypes(result.entries), [
 		"foreign/boundary",
-		GUIDANCE_TYPE,
+		WARNING_TYPE,
 		"native-compaction",
 		RESET_MARKER_TYPE,
 		BOOT_TYPE,

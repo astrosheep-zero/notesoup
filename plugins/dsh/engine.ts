@@ -13,8 +13,8 @@ export type EngineConfig = NotesConfig & Partial<BudgetConfig>;
 export type ResolvedConfig = NotesConfig & BudgetConfig;
 function resolveConfig(config: EngineConfig): ResolvedConfig {
 	const resolved = { ...config, auto: config.auto ?? true, thresholdRatio: config.thresholdRatio ?? 0.8, headroomTokens: config.headroomTokens ?? 65536 };
-	if (typeof resolved.auto !== "boolean" || !Number.isFinite(resolved.thresholdRatio) || resolved.thresholdRatio <= 0 || resolved.thresholdRatio > 1 || !Number.isSafeInteger(resolved.headroomTokens) || resolved.headroomTokens < 0 || (resolved.reminderMarginTokens !== undefined && (!Number.isSafeInteger(resolved.reminderMarginTokens) || resolved.reminderMarginTokens <= 0))) throw Object.assign(new Error("notesoup: auto must be boolean; thresholdRatio must be in (0,1]; headroomTokens must be an integer >=0; reminderMarginTokens must be an integer >0. Fix the notesoup-engine profile row."), { code: "CONFIG" });
-	const known = new Set(["auto", "thresholdRatio", "headroomTokens", "reminderMarginTokens", "notesHome", "agentName"]);
+	if (typeof resolved.auto !== "boolean" || !Number.isFinite(resolved.thresholdRatio) || resolved.thresholdRatio <= 0 || resolved.thresholdRatio > 1 || !Number.isSafeInteger(resolved.headroomTokens) || resolved.headroomTokens < 0 || (resolved.warningRunwayTokens !== undefined && (!Number.isSafeInteger(resolved.warningRunwayTokens) || resolved.warningRunwayTokens <= 0))) throw Object.assign(new Error("notesoup: auto must be boolean; thresholdRatio must be in (0,1]; headroomTokens must be an integer >=0; warningRunwayTokens must be an integer >0. Fix the notesoup-engine profile row."), { code: "CONFIG" });
+	const known = new Set(["auto", "thresholdRatio", "headroomTokens", "warningRunwayTokens", "notesHome", "agentName"]);
 	for (const key of Object.keys(config)) if (!known.has(key)) throw Object.assign(new Error(`notesoup: unknown engine parameter ${key}; remove it from the notesoup-engine profile row.`), { code: "CONFIG" });
 	return Object.freeze(resolved);
 }
@@ -141,7 +141,6 @@ export class NotesoupCompactionEngine extends CompactionEngine {
 			landed = true;
 			state.pendingReset = false;
 			state.warned = false;
-			state.reminded = false;
 			closing = true;
 			const ended = session.append("compaction/end", lifecycle);
 			closed = true;

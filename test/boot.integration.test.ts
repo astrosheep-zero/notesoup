@@ -8,7 +8,7 @@ import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { historyFromSession } from "../plugins/pi/history.js";
-import { BOOT_TYPE, GUIDANCE_TYPE, MARKER_TYPE, RESET_MARKER_TYPE, WARNING_TYPE } from "../plugins/pi/entries.js";
+import { BOOT_TYPE, MARKER_TYPE, RESET_MARKER_TYPE, WARNING_TYPE } from "../plugins/pi/entries.js";
 import { MAPS_BLOCK, NOTES_PROTOCOL_OPEN_TAG, WINDOW_IDENTITY_CLOSE_TAG, WINDOW_IDENTITY_OPEN_TAG } from "../src/boot/text.js";
 import { NOTESOUP_TOOL_NAMES, rootWindowId } from "../plugins/pi/window.js";
 import { FORCED_CONTINUATIONS, NORMAL_CONTINUATIONS } from "../src/budget/text.js";
@@ -514,8 +514,8 @@ test("notesoup command toggles future work, /empty schedules a turn-end reset, a
 	assert.equal(captured.sent[0]?.message.customType, BOOT_TYPE);
 
 	let notices = await runCommand(captured, "notesoup", "off", low);
-	assert.equal(await runContextHook(captured, low), undefined, "no guidance while off");
-	assert.equal(sentOf(captured, GUIDANCE_TYPE).length, 0, "no guidance persisted while off");
+	assert.equal(await runContextHook(captured, low), undefined, "no warning while off");
+	assert.equal(sentOf(captured, WARNING_TYPE).length, 0, "no warning persisted while off");
 	await runHandlers(captured, "session_start", { reason: "startup" }, low);
 	await runInput(captured, low);
 	assert.equal(captured.sent.length, 1, "no new boot block is persisted while off");

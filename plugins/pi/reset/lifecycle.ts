@@ -5,6 +5,7 @@ import { TURNOVER_TRIGGER_TYPE } from "../entries.js";
 import { currentReset, currentWindowId } from "../window.js";
 import { nextHistorySeq } from "../history.js";
 import { buildMarkerDraft } from "../marker.js";
+import type { BrainCapacity } from "../text.js";
 import { resetBoundaryCommitted } from "./committed.js";
 import type { ResetOrigin } from "../../../src/budget/text.js";
 import { errorMessage } from "../../../src/error-message.js";
@@ -16,6 +17,7 @@ type BudgetOwner = {
 	hardReserveDueForInput?: (ctx: ExtensionContext, content: CarriedInput) => boolean;
 	fitsInFreshWindow?: (ctx: ExtensionContext, content: CarriedInput) => boolean;
 	consumeTurnEnd: (ctx: ExtensionContext, anchorEntryId: string) => SessionBoundaryDraft[];
+	capacityFor?: (ctx: ExtensionContext) => BrainCapacity | undefined;
 	clear: () => void;
 };
 
@@ -250,6 +252,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 	let pendingTurnover: { readonly windowId: string; readonly inputs: CarriedInput[] } | undefined;
 	let pendingUserReplays: CarriedInput[] = [];
 	let failedTurnoverWindowId: string | undefined;
+	let pendingSteerCount = 0;
 
 	// Once input returns handled, Pi no longer owns its original content. If close-out
 	// fails/cancels, restore it; only an ordinary error starts a turn to answer it.
@@ -269,6 +272,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 		const turnoverInputs = pendingTurnover?.inputs ?? [];
 		pendingTurnover = undefined;
 		pendingUserReplays = [];
+		pendingSteerCount = 0;
 		if (preserveInputs) {
 			restoreCommandInputs();
 			for (const draft of carriedInputDrafts(turnoverInputs)) {
@@ -329,7 +333,11 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 	};
 
 	pi.on("input", (event, ctx) => {
-		if (event.source === "extension" || !sessionActive || !options.isEnabled(ctx)) return undefined;
+		if (!sessionActive || !options.isEnabled(ctx)) return undefined;
+		if (event.source === "extension") {
+			if (event.streamingBehavior === "steer") pendingSteerCount++;
+			return undefined;
+		}
 		const content: CarriedInput = event.images?.length
 			? [{ type: "text", text: event.text }, ...event.images]
 			: event.text;
@@ -361,6 +369,7 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 			pi.sendMessage({ customType: TURNOVER_TRIGGER_TYPE, content: "", display: false }, { triggerTurn: true });
 			return { action: "handled" };
 		}
+		if (event.streamingBehavior === "steer") pendingSteerCount++;
 		return undefined;
 	});
 
@@ -418,12 +427,19 @@ export function registerResetLifecycle(pi: ExtensionAPI, options: ResetOptions) 
 				deferBetweenTurns: ctx.mode === "tui",
 			},
 		});
-		if (decision.effect === "build-boundary") return await resetBoundaryResult(entries, ctx, decision, preSendHardReserve, turnover);
+		if (decision.effect === "build-boundary") {
+			pendingSteerCount = 0;
+			return await resetBoundaryResult(entries, ctx, decision, preSendHardReserve, turnover);
+		}
 		if (aborted) restoreCommandInputs();
 		else if (event.outcome === "error" && decision.state.request.phase === "none") restoreCommandInputs(true);
 		control = decision.state;
 		if (!aborted && event.outcome !== "error" && options.isEnabled(ctx)) {
-			const marker = buildMarkerDraft(ctx, entries);
+			const hasPendingUser = event.context.pendingMessages.some((message) => message.role === "user");
+			const userDeliveringNext = hasPendingUser && (!hasToolTurn || pendingSteerCount > 0);
+			if (!hasPendingUser) pendingSteerCount = 0;
+			else if (hasToolTurn && pendingSteerCount > 0) pendingSteerCount--;
+			const marker = buildMarkerDraft(ctx, entries, options.budget.capacityFor?.(ctx), { force: userDeliveringNext });
 			if (marker) entries.push(marker);
 		}
 		return entries.length > 0 ? { entries } : undefined;

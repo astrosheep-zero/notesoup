@@ -262,7 +262,7 @@ test("the core entry is host-neutral and the Pi plugin entry owns the extension"
 		"DEFAULT_BOOT_TOOL_NAMES", "NoteError", "createNotesStore", "deriveThresholds", "effectiveNotePolicy", "historyList", "historyRead", "historySearch",
 		"loadNotesSnapshot", "noteIdentity", "notesIdentityForCall", "notesList", "notesRead", "notesToolContext", "notesUpdate", "notesWrite", "projectHistory",
 		"projectKey", "remainingBudget", "renderBootBlock", "renderProtocolBlock", "selectContinuation", "slugify",
-		"tokenBudgetGuidance", "unavailableNotesSnapshot", "warningPrompt", "WARNING_BODY",
+		"unavailableNotesSnapshot", "warningPrompt", "WARNING_BODY",
 	].sort(), "the core exports a curated host-neutral surface and no extension");
 	assert.deepEqual(Object.keys(pi).sort(), ["createNotesoup", "default"], "the Pi plugin entry owns the extension");
 	assert.equal(pi.default, notesoup);

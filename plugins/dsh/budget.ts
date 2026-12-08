@@ -5,8 +5,8 @@ import { estimateToolsTokens } from "@deepseek-ai/dsh-token-meter/estimate";
 import type { LlmResolvedModelInfo } from "@deepseek-ai/dsh-llm";
 import { deriveThresholds, remainingBudget } from "../../src/budget/policy.js";
 
-export type BudgetConfig = { auto: boolean; thresholdRatio: number; headroomTokens: number; reminderMarginTokens?: number };
-export type Budget = { used: number; contextWindow: number; reserve: number; resetAt: number; remaining: number; countdown: number; warning: number; reminder: number };
+export type BudgetConfig = { auto: boolean; thresholdRatio: number; headroomTokens: number; warningRunwayTokens?: number };
+export type Budget = { used: number; contextWindow: number; reserve: number; resetAt: number; remaining: number; countdown: number; warning: number };
 
 /** The host's ratio and output/headroom reserves are one reset line, not competing policies. */
 export async function measureBudget(ctx: Context, agent: CompactionAgentContext, config: BudgetConfig, signal?: AbortSignal): Promise<Budget | null> {
@@ -19,7 +19,7 @@ export async function measureBudget(ctx: Context, agent: CompactionAgentContext,
 	const resetAt = Math.floor(Math.min(contextWindow * config.thresholdRatio, contextWindow - output - config.headroomTokens));
 	if (resetAt <= 0) throw Object.assign(new Error(`notesoup: contextWindow=${contextWindow}, maxTokens=${output}, headroomTokens=${config.headroomTokens} leave resetAt=${resetAt}; reduce maxTokens or headroomTokens in the profile patch.`), { code: "BUDGET_CONFIG" });
 	const reserve = contextWindow - resetAt;
-	const { thresholds } = deriveThresholds(reserve, { reminderMarginTokens: config.reminderMarginTokens });
+	const { thresholds } = deriveThresholds(reserve, { warningRunwayTokens: config.warningRunwayTokens });
 	const measured = ctx.tokenMeter.measure(agent.session);
 	// alpha.2 carries a provider-usage anchor across a surface replacement. Until
 	// this window receives its own response, use the meter's current surface price.
@@ -31,5 +31,5 @@ export async function measureBudget(ctx: Context, agent: CompactionAgentContext,
 		if (event.type === "user/message" && event.data.source.kind === "compact-checkpoint") { used = measured.surfaceTokens + estimateToolsTokens(agent.session.requestHeader()); break; }
 	}
 	const remaining = Math.max(0, contextWindow - used);
-	return { used, contextWindow, reserve, resetAt, remaining, countdown: remainingBudget(remaining, reserve)!, warning: thresholds.warning, reminder: thresholds.reminder };
+	return { used, contextWindow, reserve, resetAt, remaining, countdown: remainingBudget(remaining, reserve)!, warning: thresholds.warning };
 }

@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { SessionReader } from "./session-reader.js";
-import { GUIDANCE_TYPE, WARNING_TYPE } from "./entries.js";
+import { WARNING_TYPE } from "./entries.js";
 
 /**
  * Budget reminders reach the model inside the request that crosses a threshold, but
@@ -10,7 +10,8 @@ import { GUIDANCE_TYPE, WARNING_TYPE } from "./entries.js";
  */
 export type AnchorDetails = { anchorEntryId: string };
 
-const ANCHORED_TYPES = new Set([GUIDANCE_TYPE, WARNING_TYPE]);
+// Include legacy `notesoup/guidance` so existing persisted sessions keep their prefix order.
+const ANCHORED_TYPES = new Set([WARNING_TYPE, "notesoup/guidance"]);
 
 function anchorOf(message: AgentMessage): string | undefined {
 	if (message.role !== "custom" || !ANCHORED_TYPES.has(message.customType)) return undefined;

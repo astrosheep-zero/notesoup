@@ -16,16 +16,14 @@ const BOOT_OPEN = "<notesoup-boot>\n";
 const BOOT_CLOSE = "\n</notesoup-boot>";
 const CHECKPOINT_END = "\n\n<notesoup-continuation>\n";
 export type WindowSnapshot = Readonly<{ version: 1; window: number; windowId: string; openedAt: number; boot: string; notesDigest: string }>;
-export type WindowState = { snapshot: WindowSnapshot; pendingReset: boolean; warned: boolean; reminded: boolean; continuation?: string };
+export type WindowState = { snapshot: WindowSnapshot; pendingReset: boolean; warned: boolean; continuation?: string };
 export type NotesConfig = { notesHome?: string; agentName?: string };
 
 export function restoreWarnings(state: WindowState, events: readonly SessionEvent[]): void {
 	state.warned = false;
-	state.reminded = false;
 	for (const event of events) {
-		if (event.type === "user/message" && event.data.source.kind === "notesoup-budget" && event.data.source.windowId === state.snapshot.windowId) {
-			if (event.data.source.phase === "warning") state.warned = true;
-			else state.reminded = true;
+		if (event.type === "user/message" && event.data.source.kind === "notesoup-budget" && event.data.source.windowId === state.snapshot.windowId && event.data.source.phase === "warning") {
+			state.warned = true;
 		}
 	}
 }
@@ -119,7 +117,7 @@ export class Windows {
 		const snapshot = sameSession ? restored : await this.mint(agent, restored?.window ?? 0, agent.session.header.createdAt);
 		signal?.throwIfAborted();
 		if (!sameSession) appendPluginRecord(agent.session, WINDOW_RECORD, snapshot);
-		const state = { snapshot, pendingReset: false, warned: false, reminded: false };
+		const state = { snapshot, pendingReset: false, warned: false };
 		restoreWarnings(state, agent.session.snapshotEvents());
 		this.states.set(agent.session, state);
 		return state;

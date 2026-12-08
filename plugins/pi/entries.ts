@@ -1,5 +1,4 @@
 export const BOOT_TYPE = "notesoup/boot";
-export const GUIDANCE_TYPE = "notesoup/guidance";
 export const WARNING_TYPE = "notesoup/warning";
 export const MANUAL_WIPE_TYPE = "notesoup/manual-wipe";
 export const TURNOVER_TRIGGER_TYPE = "notesoup/turnover";
