@@ -10,6 +10,7 @@ import { readThresholdSettings, type ThresholdSettingsResolution } from "./thres
 import { currentWindowId, hasWindowMessage, windowUsage } from "./window.js";
 import { arrangeAnchoredReminders, type AnchorDetails } from "./anchored.js";
 import { output } from "./tool-result.js";
+import { contextRemainingRenderers } from "./ui/tools.js";
 
 export const ContextRemainingOutputSchema = Type.Object({
 	remaining_tokens: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
@@ -142,6 +143,8 @@ export function registerBudget(
 		description: "Check how much room your brain has left before it gets forcibly emptied. Returns null when unknown.",
 		parameters: Type.Object({}, { additionalProperties: false }),
 		outputSchema: ContextRemainingOutputSchema,
+		renderCall: contextRemainingRenderers.renderCall,
+		renderResult: contextRemainingRenderers.renderResult,
 		async execute(_id, _params, _signal, _update, ctx) {
 			// Report room to the hard-reserve wipe, including the warning runway.
 			const remaining = remainingTokens(ctx, cap);
@@ -157,7 +160,15 @@ export function registerBudget(
 		fitsInFreshWindow,
 		consumeTurnEnd,
 		/** The same room before the hard-reserve wipe the model sees; null when usage is unknown. */
-		statusFor: (ctx: ExtensionContext) => ({ remaining: remainingBudget(remainingTokens(ctx, cap), thresholdsFor(ctx).reserve), cap }),
+		statusFor: (ctx: ExtensionContext) => {
+			const raw = remainingTokens(ctx, cap);
+			const thresholds = thresholdsFor(ctx);
+			return {
+				remaining: remainingBudget(raw, thresholds.reserve),
+				cap,
+				lowBudget: automaticResetEnabled(ctx) && raw !== null && raw <= thresholds.warning,
+			};
+		},
 		/** Active-window used/usable tokens before the hard-reserve wipe, or undefined when unknown. */
 		capacityFor: (ctx: ExtensionContext): BrainCapacity | undefined => {
 			const usage = windowUsage(ctx);

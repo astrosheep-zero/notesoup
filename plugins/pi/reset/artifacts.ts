@@ -3,7 +3,8 @@ import type { ExtensionAPI, ExtensionContext, SessionBoundaryDraft, SessionEntry
 import { BOOT_TYPE, CARRIED_INPUT_TYPE, CONTINUATION_TYPE, RESET_LAST_WORD_TYPE, RESET_MARKER_TYPE } from "../entries.js";
 import { selectContinuation, type ResetOrigin } from "../../../src/budget/text.js";
 import { isForeignResetTailEntry, isWindowBootEntry, isWindowMarker, markerResetOrigin, type WindowMarker } from "../window.js";
-import { buildBootMessage, sendBoot, type IncompleteNotesNotifier } from "../boot.js";
+import { appendBootSummary, buildBootMessage, sendBoot, type IncompleteNotesNotifier } from "../boot.js";
+import type { BootNotesSummary } from "../../../src/boot/render.js";
 
 export type ResetTailState = { readonly boot: boolean; readonly continuation: boolean };
 
@@ -61,6 +62,7 @@ export async function buildResetDrafts(
 	firstSeq?: number,
 	origin: ResetOrigin = "normal",
 	betweenTurns = false,
+	onBootSummary?: (windowId: string, summary: BootNotesSummary) => void,
 ): Promise<SessionBoundaryDraft[]> {
 	const sessionId = ctx.sessionManager.getSessionId();
 	const sessionPrefix = sessionId.slice(0, 8);
@@ -72,6 +74,7 @@ export async function buildResetDrafts(
 		windowId = `pcw:${sessionPrefix}:${randomUUID().slice(0, 8)}`;
 	} while (usedWindowIds.has(windowId));
 	const boot = await buildBootMessage(ctx, windowId, firstSeq, notifyIncompleteNotes, isCurrent);
+	onBootSummary?.(windowId, boot.summary);
 	return [
 		{ type: "compaction", summary: "", firstKeptEntryId: null },
 		{ type: "custom", customType: RESET_MARKER_TYPE, data: { windowId, origin, ...(betweenTurns ? { betweenTurns: true } : {}) } },
@@ -136,6 +139,9 @@ export async function repairResetTail(
 	if (!isCurrent()) return;
 	const latest = inspectResetTail(ctx, marker.id, marker.data.windowId);
 	if (!latest) return;
-	if (!latest.boot && boot) sendBoot(pi, boot);
+	if (!latest.boot && boot) {
+		sendBoot(pi, boot);
+		appendBootSummary(pi, boot.summary);
+	}
 	if (!latest.continuation && (latest.boot || boot)) sendContinuation(pi, selectContinuation(markerResetOrigin(marker), { betweenTurns: marker.data.betweenTurns === true }));
 }

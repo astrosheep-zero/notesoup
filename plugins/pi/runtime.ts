@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import { VERSION, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { registerBudget } from "./budget.js";
 import { DREAM_NAMESPACE, HISTORY_NAMESPACE, NOTES_NAMESPACE, output } from "./tool-result.js";
-import { emptyBrainRenderers } from "./render.js";
+import { emptyBrainRenderers } from "./ui/tools.js";
 import { activeBranchTail, currentReset, currentWindowId, isCheckpointBackedReset, isNotesoupEnabled, isNotesoupSkillPath, isWindowBoot, isWindowBootEntry, isWindowMarker, markerResetOrigin, projectRootWindow, projectWindow, stripNotesoupProjection, type WindowMarker } from "./window.js";
 import { registerResetLifecycle } from "./reset/lifecycle.js";
 import { buildResetDrafts, LAST_WORD_ADVERTISED_CHARS, MAX_LAST_WORD_CHARS, repairResetTail, sanitizeLastWord } from "./reset/artifacts.js";
@@ -14,7 +14,8 @@ import { BOOT_TYPE, ENABLED_TYPE, MANUAL_WIPE_TYPE, TURNOVER_TRIGGER_TYPE } from
 import { commandWarningContent, PI_PRE_RESET_HINTS } from "./text.js";
 import { DEFAULT_BOOT_TOOL_NAMES, MAPS_BLOCK, renderProtocolBlock } from "../../src/boot/text.js";
 import { agentSlug } from "./notes/adapter.js";
-import { buildBootMessage, sendBoot, type BootMessage, type IncompleteNotesNotifier } from "./boot.js";
+import { appendBootSummary, buildBootMessage, sendBoot, type BootMessage, type IncompleteNotesNotifier } from "./boot.js";
+import type { BootNotesSummary } from "../../src/boot/render.js";
 import { maybeSendMarker } from "./marker.js";
 import { nextHistorySeq } from "./history.js";
 import { errorMessage } from "../../src/error-message.js";
@@ -56,13 +57,14 @@ function resolveNotesoupSkillDirs(): string[] {
 const notesoupSkillDirs = resolveNotesoupSkillDirs();
 
 /** Register the context-window runtime and its context-owned commands/tools. */
-export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsManager): void {
+export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsManager, onStatusChange?: (ctx: ExtensionContext) => void) {
 	pi.registerFlag("no-notesoup", { description: "Start with notesoup off (/notesoup on overrides)", type: "boolean", default: false });
 	const isEnabled = (ctx: SessionReader) => isNotesoupEnabled(pi, ctx);
 	let lifecycleGeneration = 0;
 	let missingBootNotice: string | undefined;
 	const incompleteNotesNotified = new Set<string>();
 	const pendingResetNotices = new Set<string>();
+	const pendingResetSummaries = new Map<string, BootNotesSummary>();
 	// Announce only a fully committed reset (marker + matching boot + continuation), not a
 	// reset request or a partial boot repair.
 	const notifyCommittedResets = (ctx: ExtensionContext, addedWindowId?: string) => {
@@ -73,6 +75,11 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 			const marker = branch.find((entry): entry is WindowMarker => isWindowMarker(entry) && entry.data.windowId === windowId);
 			if (!marker || !isCheckpointBackedReset(ctx, marker) || !resetBoundaryCommitted(ctx, marker.id, windowId)) continue;
 			pendingResetNotices.delete(windowId);
+			const summary = pendingResetSummaries.get(windowId);
+			if (summary) {
+				pendingResetSummaries.delete(windowId);
+				appendBootSummary(pi, summary);
+			}
 			if (markerResetOrigin(marker) === "forced" && !marker.data.betweenTurns) ctx.ui.notify("🥣 Brain forcibly emptied: overflow", "warning");
 		}
 	};
@@ -114,7 +121,10 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 			if (!currentReset(ctx)) {
 				const generation = lifecycleGeneration;
 				const boot = await buildLazyBoot(ctx, () => generation === lifecycleGeneration && isEnabled(ctx));
-				if (boot) return { message: boot };
+				if (boot) {
+					appendBootSummary(pi, boot.summary);
+					return { message: { customType: boot.customType, content: boot.content, display: boot.display, details: boot.details } };
+				}
 			}
 			maybeSendMarker(pi, ctx, budget.capacityFor(ctx), { force: event.messageType === "user" });
 		}
@@ -125,7 +135,10 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 	});
 	pi.on("agent_settled", (_event, ctx) => {
 		notifyCommittedResets(ctx);
-		if (!resets.hasPendingTrigger()) pendingResetNotices.clear();
+		if (!resets.hasPendingTrigger()) {
+			pendingResetNotices.clear();
+			pendingResetSummaries.clear();
+		}
 	});
 	const notifyIncompleteNotes: IncompleteNotesNotifier = (ctx, windowId, snapshot) => {
 		if (snapshot.unavailable.length === 0 || incompleteNotesNotified.has(windowId)) return;
@@ -139,17 +152,20 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 		const generation = ++lifecycleGeneration;
 		missingBootNotice = undefined;
 		pendingResetNotices.clear();
+		pendingResetSummaries.clear();
 		if (isEnabled(ctx)) await ensureResetRepair(ctx, () => generation === lifecycleGeneration && isEnabled(ctx));
 	});
 	pi.on("session_tree", async (_event, ctx) => {
 		const generation = ++lifecycleGeneration;
 		missingBootNotice = undefined;
 		pendingResetNotices.clear();
+		pendingResetSummaries.clear();
 		if (isEnabled(ctx)) await ensureResetRepair(ctx, () => generation === lifecycleGeneration && isEnabled(ctx));
 	});
 	pi.on("session_shutdown", () => {
 		lifecycleGeneration++;
 		pendingResetNotices.clear();
+		pendingResetSummaries.clear();
 	});
 
 	// Pi's branch summarizer receives raw entries and bypasses context_with_system. Do not
@@ -205,6 +221,7 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 				} else {
 					lifecycleGeneration++;
 					pendingResetNotices.clear();
+					pendingResetSummaries.clear();
 					incompleteNotesNotified.clear();
 					missingBootNotice = undefined;
 					budget.clear();
@@ -215,6 +232,7 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 				return;
 			}
 			const { remaining, cap } = budget.statusFor(cmdCtx);
+			onStatusChange?.(cmdCtx);
 			cmdCtx.ui.notify(`🥣 notesoup ${isEnabled(cmdCtx) ? "on" : "off"} · ${buildLabel} · Pi ${VERSION} · cap ${cap === undefined ? "off" : cap.toLocaleString("en-US")}${remaining === null ? "" : ` · ${remaining.toLocaleString("en-US")} tokens left`}`, "info");
 		},
 	});
@@ -273,7 +291,8 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 
 	const resets = registerResetLifecycle(pi, {
 		isEnabled: (ctx) => isEnabled(ctx),
-		buildReset: (ctx, isCurrent, lastWord, firstSeq, origin, betweenTurns) => buildResetDrafts(ctx, notifyIncompleteNotes, isCurrent, lastWord, firstSeq, origin, betweenTurns),
+		buildReset: (ctx, isCurrent, lastWord, firstSeq, origin, betweenTurns) =>
+			buildResetDrafts(ctx, notifyIncompleteNotes, isCurrent, lastWord, firstSeq, origin, betweenTurns, (windowId, summary) => pendingResetSummaries.set(windowId, summary)),
 		getLifecycleGeneration: () => lifecycleGeneration,
 		onResetReady: (_ctx, drafts) => {
 			const boot = drafts.find((draft) => draft.type === "custom_message" && draft.customType === BOOT_TYPE);
@@ -291,7 +310,12 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 		if (!ctx.isIdle() || event.streamingBehavior || !isEnabled(ctx) || currentReset(ctx)) return undefined;
 		const generation = lifecycleGeneration;
 		const boot = await buildLazyBoot(ctx, () => generation === lifecycleGeneration && isEnabled(ctx));
-		if (boot) sendBoot(pi, boot);
+		if (boot) {
+			sendBoot(pi, boot);
+			appendBootSummary(pi, boot.summary);
+		}
 		return undefined;
 	});
+
+	return { isEnabled, budget };
 }

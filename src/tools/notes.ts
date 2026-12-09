@@ -33,7 +33,7 @@ function renderPolicy(policy: NotePolicy): string {
 	return `pinned ${policy.pinned} | budget ${policy.budget} | readonly ${policy.readonly}`;
 }
 /** Only policy that differs from the note's own path defaults; an ordinary note renders nothing. */
-function renderSparsePolicy(policy: NotePolicy, address: string): string {
+export function renderSparsePolicy(policy: NotePolicy, address: string): string {
 	const defaults = effectiveNotePolicy({}, noteFileName(assertAddress(address).path));
 	const tokens: string[] = [];
 	if (policy.pinned) tokens.push("pinned");

@@ -52,6 +52,50 @@ function section(label: string, body: string): string {
 	return `${label}\n${"─".repeat(Array.from(label).length)}\n\n${body}`;
 }
 
+export type BootPinnedNote = {
+	readonly address: string;
+	readonly bytes: number;
+	readonly truncated?: boolean;
+	readonly summary?: string;
+};
+
+export type BootNotesSummary = {
+	readonly pinned: readonly BootPinnedNote[];
+	readonly omittedPinned: readonly string[];
+	readonly indexed: number;
+	readonly unavailable: readonly string[];
+};
+
+const BOOT_SCOPE_ORDER: ReadonlyArray<NotesNamespace["scope"]> = ["session", "project", "agent", "model", "human"];
+
+/** Compact UI summary of what `renderBootContext` injects from `snapshot`, using identical pin and truncation rules. */
+export function summarizeBootNotes(snapshot: NotesSnapshot): BootNotesSummary {
+	const pinned: BootPinnedNote[] = [];
+	const omittedPinned: string[] = [];
+	let indexed = 0;
+	const unavailable = snapshot.unavailable.map((namespace) => namespace.label);
+	for (const scope of BOOT_SCOPE_ORDER) {
+		if (snapshot.unavailable.some((failed) => failed.scope === scope)) continue;
+		const rows = (snapshot.namespaces.get(scope) ?? []).filter((row) => row.meta.crumpledAt === undefined);
+		const pins = rows.filter((row) => effectiveNotePolicy(row.meta, row.path).pinned)
+			.sort((a, b) => pinnedPageOrder(a.path) - pinnedPageOrder(b.path) || a.path.localeCompare(b.path));
+		for (const row of pins.slice(0, MAX_PINNED_NOTES)) {
+			const policy = effectiveNotePolicy(row.meta, row.path);
+			const cut = truncateToUtf8Bytes(row.body, policy.budget);
+			const summary = summaryOf(row);
+			pinned.push({
+				address: row.address,
+				bytes: Buffer.byteLength(row.body, "utf8"),
+				...(cut.truncated ? { truncated: true } : {}),
+				...(summary === undefined ? {} : { summary }),
+			});
+		}
+		for (const row of pins.slice(MAX_PINNED_NOTES)) omittedPinned.push(row.address);
+		indexed += rows.length - pins.length;
+	}
+	return { pinned, omittedPinned, indexed, unavailable };
+}
+
 /** One closed boot snapshot: five tabbed shelves, current hands first, durable last; each shelf keeps its pinned pages and an auto-indexed glimpse of the rest. */
 function notesIndex(snapshot: NotesSnapshot, tools: BootToolNames, agentName: string, modelName: string): string {
 	const namespaces: ReadonlyArray<{ scope: NotesNamespace["scope"]; label: string }> = [

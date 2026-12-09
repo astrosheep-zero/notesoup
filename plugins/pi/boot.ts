@@ -3,8 +3,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { agentSlug, modelSlug, notesIdentityFromPi } from "./notes/adapter.js";
 import { loadNotesSnapshot, unavailableNotesSnapshot, type NotesSnapshot } from "../../src/boot/snapshot.js";
 import { isFilesystemError } from "../../src/notes/index.js";
-import { BOOT_TYPE } from "./entries.js";
-import { renderBootContext } from "../../src/boot/render.js";
+import { BOOT_SUMMARY_TYPE, BOOT_TYPE } from "./entries.js";
+import { renderBootContext, summarizeBootNotes, type BootNotesSummary } from "../../src/boot/render.js";
 import { historyFromSession, nextHistorySeq } from "./history.js";
 
 export type IncompleteNotesNotifier = (ctx: ExtensionContext, windowId: string, snapshot: NotesSnapshot) => void;
@@ -15,6 +15,7 @@ export type BootMessage = {
 	readonly content: string;
 	readonly display: false;
 	readonly details: { windowId: string };
+	readonly summary: BootNotesSummary;
 };
 
 /**
@@ -67,6 +68,7 @@ export async function buildBootMessage(
 		content: renderBootContext({ agentName, modelName, tree, notes, tools: DEFAULT_BOOT_TOOL_NAMES }),
 		display: false,
 		details: { windowId },
+		summary: summarizeBootNotes(notes),
 	};
 }
 
@@ -76,4 +78,9 @@ export function sendBoot(pi: ExtensionAPI, boot: BootMessage): void {
 		{ customType: boot.customType, content: boot.content, display: boot.display, details: boot.details },
 		{ triggerTurn: false },
 	);
+}
+
+/** Persist the human-facing boot summary as a non-LLM custom entry for root or repaired windows. */
+export function appendBootSummary(pi: ExtensionAPI, summary: BootNotesSummary): void {
+	pi.appendEntry(BOOT_SUMMARY_TYPE, summary);
 }
