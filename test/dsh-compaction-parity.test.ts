@@ -88,8 +88,8 @@ test("dsh compaction parity: open-turn and idle transactions match Basic's event
 	fixture.mock.script.push({ text: "checkpoint ".repeat(1000) });
 	const oursResult = await fixture.engine.compactRegion(ours.session.surface.nodes[1]!, ours.session.surface.nodes.at(-1)!, ours);
 	const nativeResult = await basic.compactRegion(native.session.surface.nodes[1]!, native.session.surface.nodes.at(-1)!, native);
-	assert.equal(oursResult.shadowedSeqs.length, 2);
-	assert.equal(nativeResult.shadowedSeqs.length, 2);
+	assert.equal(oursResult.shadowedSeqs.length, 3);
+	assert.equal(nativeResult.shadowedSeqs.length, 3);
 	assert.equal(ours.session.surface.nodes.length, 2);
 	assert.equal(native.session.surface.nodes.length, 2);
 	assert.equal(transactionShape(ours.session, oursFrom, oursHead, oursResult).owner, 2);

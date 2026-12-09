@@ -34,7 +34,8 @@ test("dsh profile loads our rows and a second process restores the on-disk windo
 	const first = await exec(process.execPath, [cli, "--profile", "notesoup-test", "old conversation"], { cwd: directory, env, signal: t.signal, killSignal: "SIGKILL" });
 	assert.equal(mock.requests.length, 2, JSON.stringify(first));
 	assert.equal(mock.requests[1]!.messages.length, 1);
-	assert.notEqual(system(mock.requests[0]!), system(mock.requests[1]!));
+	assert.equal(system(mock.requests[0]!), system(mock.requests[1]!), "system prompt carries fixed protocol only and stays cache-stable across resets");
+	assert.notEqual(JSON.stringify(mock.requests[0]!.messages), JSON.stringify(mock.requests[1]!.messages));
 	const sessionPaths = await readdir(join(home, "sessions"), { recursive: true });
 	const sessionId = sessionPaths.map((entry) => entry.split("/").at(-1)!).find((entry) => entry.startsWith("session-"))!;
 	assert.ok(sessionId, JSON.stringify(sessionPaths));
@@ -43,4 +44,5 @@ test("dsh profile loads our rows and a second process restores the on-disk windo
 	assert.equal(mock.requests.length, 3, JSON.stringify(second));
 	assert.equal(system(mock.requests[2]!), system(mock.requests[1]!));
 	assert.equal(JSON.stringify(mock.requests[2]!.messages).includes("old conversation"), false);
+	assert.equal(JSON.stringify(mock.requests[2]!.messages).includes("<notesoup-boot>"), true);
 });

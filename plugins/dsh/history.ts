@@ -4,7 +4,7 @@ import type {} from "@deepseek-ai/dsh-session-query";
 import { projectHistory, type DecodedHistoryItem, type DecodedHistoryWindow, type HistoryProjection } from "../../src/history/history.js";
 import { localHistoryCorpus } from "../../src/history/local.js";
 import type { HistoryContext } from "../../src/history/corpus.js";
-import { checkpointSnapshot, recordSnapshot, windowId } from "./window.js";
+import { bootUserSnapshot, checkpointSnapshot, recordSnapshot, windowId } from "./window.js";
 
 /** Preserve every recorded block; attachments/reasoning have JSON evidence rather than invented text. */
 function blockText(content: unknown, omitCalls = false): string {
@@ -27,7 +27,8 @@ export function decodeHistory(sessionId: string, events: readonly SessionEvent[]
 		const seq = event.seq + 1;
 		branchSeqs.add(seq);
 		const checkpoint = checkpointSnapshot(event);
-		const snapshot = checkpoint ?? recordSnapshot(event);
+		const bootUser = bootUserSnapshot(event);
+		const snapshot = checkpoint ?? recordSnapshot(event) ?? bootUser;
 		if (snapshot && current.windowId !== snapshot.windowId) {
 			// A root snapshot identifies the initial window; it does not create an empty extra window.
 			if (snapshot.window === 0 && windows.length === 1 && current.items.length === 0) current.windowId = snapshot.windowId;
@@ -36,7 +37,7 @@ export function decodeHistory(sessionId: string, events: readonly SessionEvent[]
 		const base = { seq, windowId: current.windowId, createdAt: new Date(event.time).toISOString() };
 		let item: DecodedHistoryItem | undefined;
 		switch (event.type) {
-			case "user/message": item = { ...base, role: checkpoint ? "system" : "user", text: blockText(event.data.content) }; break;
+			case "user/message": item = { ...base, role: checkpoint || bootUser ? "system" : "user", text: blockText(event.data.content) }; break;
 			case "system/message": item = { ...base, role: "system", text: blockText(event.data.message.content) }; break;
 			case "developer/message": item = { ...base, role: "developer", text: blockText(event.data.message.content) }; break;
 			case "assistant/message": {
@@ -63,12 +64,9 @@ export function historyContext(ctx: Context, sessionId: SessionId): HistoryConte
 	const current = () => historyProjection(ctx, sessionId);
 	return { current, corpus: localHistoryCorpus({
 		current: { harness: "dsh", id: sessionId, load: async () => ({ projection: await current() }) },
-		dshSessions: async () => Promise.all((await ctx.sessionQuery.listSessions()).map(async ({ header }) => {
-			const log = await ctx.sessionQuery.readSession(header.id);
-			return {
-				harness: "dsh" as const, id: header.id, modifiedAt: log.events.at(-1)?.time ?? header.createdAt,
-				load: async () => ({ projection: decodeHistory(header.id, log.events) }),
-			};
+		dshSessions: async () => (await ctx.sessionQuery.listSessions()).map(({ header }) => ({
+			harness: "dsh" as const, id: header.id, modifiedAt: header.createdAt,
+			load: async () => ({ projection: await historyProjection(ctx, header.id) }),
 		})),
 	}) };
 }

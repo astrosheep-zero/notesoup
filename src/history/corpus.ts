@@ -29,11 +29,11 @@ export type HistorySession = {
 	peekSummary?(): Promise<HistorySessionSummary | undefined>;
 };
 export type HistoryCorpus = {
-	currentHarness: HistoryHarness;
+	currentHarness?: HistoryHarness;
 	sessions(harness?: HistoryHarness): Promise<HistorySession[]>;
 };
-/** A lazy current projection preserves native host checks, without requiring it for a foreign read. */
-export type HistoryContext = HistoryProjection | { current(): HistoryProjection | Promise<HistoryProjection>; corpus: HistoryCorpus };
+/** A lazy current projection preserves native host checks, without requiring it for a foreign read or corpus-only host. */
+export type HistoryContext = HistoryProjection | { current?: () => HistoryProjection | Promise<HistoryProjection>; corpus: HistoryCorpus };
 export type SessionSelector = { harness?: HistoryHarness; id: string; wildcard: boolean };
 const HARNESSES = new Set<string>(["pi", "claude", "codex", "dsh"]);
 
@@ -66,9 +66,11 @@ export async function resolveSession(corpus: HistoryCorpus | undefined, selector
 	};
 	let matches: HistorySession[];
 	if (selector.harness !== undefined) matches = matching((await corpus.sessions(selector.harness)).filter((session) => session.harness === selector.harness));
-	else {
+	else if (corpus.currentHarness !== undefined) {
 		matches = matching((await corpus.sessions(corpus.currentHarness)).filter((session) => session.harness === corpus.currentHarness));
 		if (matches.length === 0) matches = matching((await corpus.sessions()).filter((session) => session.harness !== corpus.currentHarness));
+	} else {
+		matches = matching(await corpus.sessions());
 	}
 	if (matches.length === 0) return failure("unknown_session", `No local session matches ${JSON.stringify(selector.harness ? `${selector.harness}:${selector.id}` : selector.id)}.`);
 	if (matches.length > 1) return failure("ambiguous_session", `Session selector is ambiguous: ${matches.slice(0, 5).map(sessionIdentity).join(", ")}${matches.length > 5 ? ` (${matches.length - 5} more)` : ""}. Pass a longer ID or a harness-qualified ID.`);
@@ -136,6 +138,6 @@ export async function loadHistorySession(session: HistorySession, queries?: read
 	}
 }
 
-export function currentHistory(context: HistoryContext): HistoryProjection | Promise<HistoryProjection> {
-	return "current" in context ? context.current() : context;
+export function currentHistory(context: HistoryContext): HistoryProjection | Promise<HistoryProjection> | undefined {
+	return "corpus" in context ? context.current?.() : context;
 }

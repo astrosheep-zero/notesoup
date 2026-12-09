@@ -313,7 +313,7 @@ function moreMatches(more: number, tail: string): string {
 	return `${more} more matching ${more === 1 ? "note" : "notes"}${tail}`;
 }
 
-export function renderListData<T extends NotesListData["files"][number] & { last_accessed?: string }>(data: Snapshot<T>, renderMore: (more: number, files: T[]) => string = (more) => moreMatches(more, " omitted; narrow with glob"), options: { omitNamedProjectContext?: boolean } = {}): string {
+export function renderListData<T extends NotesListData["files"][number]>(data: Snapshot<T>, renderMore: (more: number, files: T[]) => string = (more) => moreMatches(more, " omitted; narrow with glob"), options: { omitNamedProjectContext?: boolean } = {}): string {
 	const lines = [`${data.files.length} ${data.files.length === 1 ? "note" : "notes"}`];
 	for (const file of data.files) {
 		// The current project is already the context of a `@project/` row; named notebooks keep their receipt.
@@ -322,7 +322,6 @@ export function renderListData<T extends NotesListData["files"][number] & { last
 			: renderIdentity(file);
 		const sparse = renderSparsePolicy(file, file.address);
 		const fields = [`- ${identity}${file.description === undefined ? "" : ` — ${file.description}`}`, ...(sparse === "" ? [] : [sparse]), `updated ${file.updated_at}`];
-		if (file.last_accessed !== undefined) fields.push(`accessed ${file.last_accessed}`);
 		if (file.crumpled_at !== undefined) fields.push(`crumpled ${file.crumpled_at}`);
 		if (file.matches) fields.push(`${file.matches.length} ${file.matches.length === 1 ? "match" : "matches"}${file.more_matches ? `, ${file.more_matches} more lines` : ""}`);
 		lines.push(fields.join(" | "));

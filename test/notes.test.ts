@@ -125,12 +125,12 @@ test("write lands a real markdown file with harness frontmatter and a pure body"
 	const raw = readFileSync(file, "utf8");
 	assert.match(raw, /^---\n/, "the file opens with frontmatter");
 	assert.match(raw, /\n---\n\nhello$/, "frontmatter is followed by a blank line and the exact body");
-	for (const [key, value] of [["origin", "self"], ["accessCount", "0"]]) {
-		assert.match(raw, new RegExp(`^${key}: ${value}$`, "m"), `frontmatter carries ${key}=${value}`);
-	}
+	assert.match(raw, /^origin: self$/m, "frontmatter carries origin=self");
+	assert.equal(/^accessCount:/m.test(raw), false, "new notes carry no dead accessCount");
+	assert.equal(/^lastAccessed:/m.test(raw), false, "new notes carry no dead lastAccessed");
 	assert.equal(/^scope:/m.test(raw), false, "scope is derived from the file notebook, never persisted");
 	assert.equal(/^crumpledAt:/m.test(raw), false, "a fresh note is uncrumpled");
-	for (const key of ["createdAt", "updatedAt", "lastAccessed"]) {
+	for (const key of ["createdAt", "updatedAt"]) {
 		assert.match(raw, new RegExp(`^${key}: \\d{4}-\\d{2}-\\d{2}T`, "m"), `frontmatter renders ${key} via localIso`);
 	}
 	assert.equal(parseNote(raw).meta.project, projectKey(ctx.cwd, root), "a newly-created session note records its existing project key");

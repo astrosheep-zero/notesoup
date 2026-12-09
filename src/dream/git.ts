@@ -9,7 +9,7 @@ export type AuditResult =
 	| { ok: false; error: string };
 
 /** Lock runtime artifacts are not notes and must not appear in snapshots or `git status`. */
-const RUNTIME_IGNORE = ["/.dream.lock*", "/.project-claim.sqlite", "/.project-claim.sqlite-*", "/.project-pending-*/"];
+const RUNTIME_IGNORE = ["/.dream.lock*", "/.notes-write.lock.sqlite", "/.notes-write.lock.sqlite-*", "/.project-claim.sqlite", "/.project-claim.sqlite-*", "/.project-pending-*/"];
 
 /** Install root-only excludes before staging; fail the audit rather than snapshot runtime files. */
 function ensureRuntimeIgnored(home: string): void {

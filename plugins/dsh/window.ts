@@ -5,8 +5,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { loadNotesSnapshot } from "../../src/boot/snapshot.js";
-import { renderBootBlock } from "../../src/boot/render.js";
-import { DEFAULT_BOOT_TOOL_NAMES } from "../../src/boot/text.js";
+import { renderBootContext } from "../../src/boot/render.js";
+import { DEFAULT_BOOT_TOOL_NAMES, MAPS_BLOCK, renderProtocolBlock } from "../../src/boot/text.js";
 import { contentText } from "../../src/history/history.js";
 import { projectKey, slugify, snapshotNotesIdentity, type NotesIdentity } from "../../src/notes/index.js";
 
@@ -15,8 +15,10 @@ export const BOOT_SECTION = "notesoup:boot";
 const BOOT_OPEN = "<notesoup-boot>\n";
 const BOOT_CLOSE = "\n</notesoup-boot>";
 const CHECKPOINT_END = "\n\n<notesoup-continuation>\n";
+const LAST_WORD_PREFIX = "*You peel a sticky note off your forehead.*\n";
 export type WindowSnapshot = Readonly<{ version: 1; window: number; windowId: string; openedAt: number; boot: string; notesDigest: string }>;
-export type WindowState = { snapshot: WindowSnapshot; pendingReset: boolean; warned: boolean; continuation?: string };
+export type PendingReset = Readonly<{ lastWord?: string; terminate: boolean }>;
+export type WindowState = { snapshot: WindowSnapshot; pendingReset?: PendingReset; warned: boolean; continuation?: string };
 export type NotesConfig = { notesHome?: string; agentName?: string };
 
 export function restoreWarnings(state: WindowState, events: readonly SessionEvent[]): void {
@@ -34,7 +36,13 @@ declare module "@deepseek-ai/dsh-session/types" {
 
 export function windowId(sessionId: string, window: number): string { return `dsh:${sessionId}:${window}`; }
 function digest(boot: string): string { return createHash("sha256").update(boot).digest("hex"); }
-export function checkpointText(snapshot: WindowSnapshot, continuation: string): string { return snapshot.boot + CHECKPOINT_END + continuation + "\n</notesoup-continuation>"; }
+export function protocolSection(config: NotesConfig): string {
+	return `${renderProtocolBlock(DEFAULT_BOOT_TOOL_NAMES, slugify(config.agentName ?? "dsh"))}\n\n${MAPS_BLOCK}`;
+}
+export function checkpointText(snapshot: WindowSnapshot, continuation: string, lastWord?: string): string {
+	const sticky = lastWord ? `\n\n${LAST_WORD_PREFIX}${lastWord}` : "";
+	return `${snapshot.boot}${CHECKPOINT_END}${continuation}\n</notesoup-continuation>${sticky}`;
+}
 
 export function recordSnapshot(event: SessionEvent): WindowSnapshot | undefined {
 	const record = pluginRecordOf(event);
@@ -48,9 +56,30 @@ export function recordSnapshot(event: SessionEvent): WindowSnapshot | undefined 
 export function checkpointSnapshot(event: SessionEvent): WindowSnapshot | undefined {
 	if (event.type !== "user/message" || !isCompactCheckpointSource(event.data.source)) return undefined;
 	const text = contentText(event.data.content);
-	const end = text.lastIndexOf(CHECKPOINT_END);
-	if (end < 0 || !text.startsWith(BOOT_OPEN)) return undefined;
-	return snapshotFromBoot(text.slice(0, end), event.time);
+	if (!text.startsWith(BOOT_OPEN)) return undefined;
+	const boundary = `${BOOT_CLOSE}${CHECKPOINT_END}`;
+	const closeEnd = text.lastIndexOf("\n</notesoup-continuation>");
+	const at = closeEnd < 0 ? text.lastIndexOf(boundary) : text.lastIndexOf(boundary, closeEnd);
+	if (at < 0) return undefined;
+	return snapshotFromBoot(text.slice(0, at + BOOT_CLOSE.length), event.time);
+}
+
+export function bootUserSnapshot(event: SessionEvent): WindowSnapshot | undefined {
+	if (event.type !== "user/message" || event.data.source.kind !== "notesoup-boot") return undefined;
+	const text = contentText(event.data.content);
+	if (!text.startsWith(BOOT_OPEN) || !text.endsWith(BOOT_CLOSE)) return undefined;
+	return snapshotFromBoot(text, event.time);
+}
+
+/** True when the active model surface already carries this window's boot (root, checkpoint, or legacy system). */
+export function hasSurfaceBoot(session: Session, targetWindowId: string): boolean {
+	for (const seq of session.surface.nodes) {
+		const event = session.eventAt(seq);
+		if (!event) continue;
+		const snap = checkpointSnapshot(event) ?? bootUserSnapshot(event) ?? systemSnapshot(event);
+		if (snap?.windowId === targetWindowId) return true;
+	}
+	return false;
 }
 
 function systemSnapshot(event: SessionEvent): WindowSnapshot | undefined {
@@ -78,7 +107,7 @@ function snapshotFromBoot(boot: string, openedAt: number): WindowSnapshot | unde
 export function recoverSnapshot(events: readonly SessionEvent[]): WindowSnapshot | undefined {
 	let latest: WindowSnapshot | undefined;
 	for (const event of events) {
-		const candidate = checkpointSnapshot(event) ?? recordSnapshot(event) ?? systemSnapshot(event);
+		const candidate = checkpointSnapshot(event) ?? recordSnapshot(event) ?? bootUserSnapshot(event) ?? systemSnapshot(event);
 		if (candidate && (!latest || candidate.window >= latest.window)) latest = candidate;
 	}
 	return latest;
@@ -90,7 +119,7 @@ export function notesCwd(agent: Pick<Agent, "session" | "options">): string {
 
 /** Identity is extracted here, never in the filesystem domain. */
 export function notesIdentity(agent: Pick<Agent, "session" | "options">, config: NotesConfig): NotesIdentity {
-	const home = config.notesHome ?? join(homedir(), ".agents", "notes");
+	const home = config.notesHome ?? (process.env.NOTESOUP_HOME?.trim() || join(homedir(), ".agents", "notes"));
 	return snapshotNotesIdentity({
 		home,
 		sessionId: agent.session.id,
@@ -117,7 +146,7 @@ export class Windows {
 		const snapshot = sameSession ? restored : await this.mint(agent, restored?.window ?? 0, agent.session.header.createdAt);
 		signal?.throwIfAborted();
 		if (!sameSession) appendPluginRecord(agent.session, WINDOW_RECORD, snapshot);
-		const state = { snapshot, pendingReset: false, warned: false };
+		const state: WindowState = { snapshot, warned: false };
 		restoreWarnings(state, agent.session.snapshotEvents());
 		this.states.set(agent.session, state);
 		return state;
@@ -127,7 +156,7 @@ export class Windows {
 		const notes = await loadNotesSnapshot(identity, openedAt);
 		const trunk = `dsh:${agent.session.id}`;
 		const tree = { trunk, windows: Array.from({ length: window + 1 }, (_, index) => ({ shortName: String(index), isCurrent: index === window })) };
-		const boot = BOOT_OPEN + renderBootBlock({ agentName: identity.agent, modelName: identity.model, tree, notes, tools: DEFAULT_BOOT_TOOL_NAMES }) + BOOT_CLOSE;
+		const boot = BOOT_OPEN + renderBootContext({ agentName: identity.agent, modelName: identity.model, tree, notes, tools: DEFAULT_BOOT_TOOL_NAMES }) + BOOT_CLOSE;
 		return Object.freeze({ version: 1, window, windowId: windowId(agent.session.id, window), openedAt, boot, notesDigest: digest(boot) });
 	}
 }

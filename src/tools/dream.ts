@@ -1,7 +1,6 @@
 /** Dream operations: open one project's notes for consolidation, delete crumpled notes, close. */
 import { join } from "node:path";
 import { Type, type Static } from "typebox";
-import { localIso } from "../notes/frontmatter.js";
 import { compareNoteRows, createNotesStore, noteIdentity, type NoteRow, type NotesIdentity } from "../notes/index.js";
 import { projectReceipt, type ProjectReceipt } from "../notes/project-namespace.js";
 import { gitCommit } from "../dream/git.js";
@@ -58,7 +57,7 @@ export const dreamBeginParameters = Type.Object({
 	cwd: Type.Optional(Type.String({ minLength: 1, description: "Treat this directory's project as current." })),
 }, { additionalProperties: false });
 
-export type DreamBeginData = Snapshot<ListedFile & { last_accessed: string }> & { project: string; baseline: string } & ProjectReceipt;
+export type DreamBeginData = Snapshot<ListedFile> & { project: string; baseline: string } & ProjectReceipt;
 
 function renderBeginData(data: DreamBeginData): string {
 	const header = `dreaming over ${data.project} (baseline ${data.baseline}${data.project_root === undefined ? "" : `, project_root ${data.project_root}`})`;
@@ -97,7 +96,7 @@ export const dreamBegin = {
 				}
 			}
 			rows.sort(compareNoteRows);
-			const listed = snapshot(rows.map(row => ({ ...listedFile(row, identity), last_accessed: localIso(row.meta.lastAccessed) })), undefined, { namespacesUnavailable: unavailable },
+			const listed = snapshot(rows.map(row => listedFile(row, identity)), undefined, { namespacesUnavailable: unavailable },
 				// Reserve the header before committing; Git object IDs are at most 64 hex digits.
 				(data) => renderBeginData({ ...data, project, baseline: "0".repeat(64), ...receipt }));
 			if (!listed.ok) {

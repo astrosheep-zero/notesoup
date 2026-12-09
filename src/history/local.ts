@@ -29,7 +29,7 @@ async function mapConcurrent<T, R>(items: readonly T[], concurrency: number, fn:
 
 export type LocalHistoryRoots = Partial<Record<"pi" | "claude" | "codex", string | null>>;
 export type LocalHistoryOptions = {
-	current: Pick<HistorySession, "harness" | "id" | "load">;
+	current?: Pick<HistorySession, "harness" | "id" | "load">;
 	/** Undefined uses the harness default; null disables that harness's filesystem discovery. */
 	roots?: LocalHistoryRoots;
 	home?: string;
@@ -133,7 +133,7 @@ async function localSessions(harness: "pi" | "claude" | "codex", root: string, c
 /** Fresh discovery per call; a live binding wins over its persisted descriptor. No transcript writes. */
 export function localHistoryCorpus(options: LocalHistoryOptions): HistoryCorpus {
 	return {
-		currentHarness: options.current.harness,
+		...(options.current === undefined ? {} : { currentHarness: options.current.harness }),
 		async sessions(onlyHarness) {
 			const roots = rootsFor(options);
 			const env = options.env ?? process.env;
@@ -153,8 +153,10 @@ export function localHistoryCorpus(options: LocalHistoryOptions): HistoryCorpus 
 				const existing = unique.get(key);
 				if (!existing || session.modifiedAt > existing.modifiedAt) unique.set(key, session);
 			}
-			const current = { harness: options.current.harness, id: options.current.id, load: options.current.load, modifiedAt: Date.now() };
-			if (onlyHarness === undefined || onlyHarness === current.harness) unique.set(sessionIdentity(current), current);
+			if (options.current !== undefined) {
+				const current = { harness: options.current.harness, id: options.current.id, load: options.current.load, modifiedAt: Date.now() };
+				if (onlyHarness === undefined || onlyHarness === current.harness) unique.set(sessionIdentity(current), current);
+			}
 			return [...unique.values()].sort((a, b) => b.modifiedAt - a.modifiedAt || sessionIdentity(a).localeCompare(sessionIdentity(b)));
 		},
 	};

@@ -8,7 +8,7 @@ export type NotesIdentity = Readonly<{
 	projectKey: string;
 	agent: string;
 	model: string;
-	/** Project slug being dreamed over: its named project and session notes become writable, and reads leave no access stamp. */
+	/** Project slug being dreamed over: its named project and session notes become writable. */
 	dreaming?: string;
 }>;
 

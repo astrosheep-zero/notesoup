@@ -80,7 +80,7 @@ test("named session reads leave bytes untouched and explicit session mutations r
 	const beforeCurrent = readFileSync(currentFile, "utf8");
 	const read = (await notes.read(foreignAddress))!;
 	assert.equal(read.body, "foreign body");
-	assert.equal(read.meta.accessCount, 0);
+	assert.equal(read.meta.accessCount, undefined);
 	assert.equal(read.meta.project, foreignIdentity.projectKey);
 	assert.equal(read.resolvedScope, "session");
 	assert.equal((await notes.read(currentAddress))?.body, "local body");
@@ -95,7 +95,8 @@ test("named session reads leave bytes untouched and explicit session mutations r
 	await assert.rejects(() => notes.update("local.md", [{ oldText: "local", newText: "changed" }], { renameTo: foreignAddress }), readOnly);
 	assert.equal(readFileSync(foreignFile, "utf8"), beforeForeign);
 	assert.equal(readFileSync(currentFile, "utf8"), beforeCurrent);
-	assert.equal((await notes.read("local.md"))?.meta.accessCount, 1, "the bare current-session alias retains ordinary access accounting");
+	assert.equal((await notes.read("local.md"))?.body, "local body");
+	assert.equal(readFileSync(currentFile, "utf8"), beforeCurrent, "ordinary reads also leave disk bytes untouched");
 	await assert.rejects(() => notes.read("@sessions/../escape.md"), (error: unknown) => error instanceof NoteError && error.code === "invalid_address");
 	await assert.rejects(() => notes.list({ glob: "@sessions/bad:id/**" }), readOnly);
 	assert.equal(readFileSync(foreignFile, "utf8"), beforeForeign);

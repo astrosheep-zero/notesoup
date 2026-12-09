@@ -4,9 +4,9 @@ import { validateNotePolicy, type NotePolicyFields } from "./policy.js";
 export type Origin = "user" | "self" | "external";
 
 /**
- * Harness-owned note metadata. The eight required keys are always written; the four optional
- * sleep-shift keys survive this layer untouched when present. `[key: string]: unknown` carries
- * any frontmatter key this layer does not know, preserved verbatim across rewrites.
+ * Harness-owned note metadata. Required fields (`origin`, `createdAt`, `updatedAt`) are always
+ * written; legacy access/sleep-shift fields survive untouched when present on disk.
+ * `[key: string]: unknown` carries any frontmatter key this layer does not know, preserved verbatim across rewrites.
  */
 export type NoteMeta = NotePolicyFields & {
 	scope: Scope;
@@ -15,8 +15,9 @@ export type NoteMeta = NotePolicyFields & {
 	crumpledAt?: string;
 	createdAt: number;
 	updatedAt: number;
-	lastAccessed: number;
-	accessCount: number;
+	/** Legacy access metadata preserved when already on disk; reads never stamp or rewrite notes. */
+	lastAccessed?: number;
+	accessCount?: number;
 	sourceWindow?: string;
 	supersedes?: string;
 	recurrenceCount?: number;
@@ -30,6 +31,7 @@ export type NoteMeta = NotePolicyFields & {
 
 const SCOPES: readonly Scope[] = ["session", "project", "human", "agent", "model"];
 const ORIGINS: readonly Origin[] = ["user", "self", "external"];
+const REQUIRED_TIMESTAMP_KEYS = ["createdAt", "updatedAt"] as const;
 const TIMESTAMP_KEYS = ["createdAt", "updatedAt", "lastAccessed"] as const;
 /** Emission order, exactly the Design's key list. */
 const KNOWN_KEYS = ["pinned", "budget", "readonly", "description", "origin", "crumpledAt", "createdAt", "updatedAt", "lastAccessed", "accessCount", "sourceWindow", "supersedes", "recurrenceCount", "recurrenceWindows"] as const;
@@ -126,8 +128,8 @@ function parseFrontmatter(raw: string): { fields: Record<string, unknown>; body:
 }
 
 /**
- * Parse a note file. Missing known keys take the defaults (accessCount 0, timestamps now);
- * crumpledAt stays absent until explicitly set, and unknown keys survive untouched.
+ * Parse a note file. Missing required timestamps take `now`; optional/legacy fields
+ * (`crumpledAt`, `lastAccessed`, `accessCount`) stay absent until present on disk, and unknown keys survive untouched.
  */
 export function parseNote(raw: string, now = Date.now()): { meta: NoteMeta; body: string } {
 	const { fields, body } = parseFrontmatter(raw);
@@ -137,8 +139,11 @@ export function parseNote(raw: string, now = Date.now()): { meta: NoteMeta; body
 	// overwrite it after parsing, so an absent or outdated value just falls back.
 	meta.scope = isScope(meta.scope) ? meta.scope : "session";
 	meta.origin = isOrigin(meta.origin) ? meta.origin : "self";
-	for (const key of TIMESTAMP_KEYS) meta[key] = toEpoch(meta[key], now);
-	meta.accessCount = typeof meta.accessCount === "number" && Number.isFinite(meta.accessCount) ? meta.accessCount : 0;
+	for (const key of REQUIRED_TIMESTAMP_KEYS) meta[key] = toEpoch(meta[key], now);
+	if (meta.lastAccessed !== undefined) meta.lastAccessed = toEpoch(meta.lastAccessed, now);
+	if (meta.accessCount !== undefined && (typeof meta.accessCount !== "number" || !Number.isFinite(meta.accessCount))) {
+		delete meta.accessCount;
+	}
 	// A hand-edited description is never allowed to break a boot: non-strings are absent, empty
 	// ones are dropped, and an oversized one is cut only when rendered.
 	if (meta.description !== undefined) {

@@ -21,7 +21,8 @@ const lastSweep = new Map<string, number>();
 const FingerprintSchema = Type.Object({
 	path: Type.String(), dev: Type.String(), ino: Type.String(), size: Type.String(), mtimeNs: Type.String(), ctimeNs: Type.String(),
 }, { additionalProperties: false });
-type Fingerprint = Static<typeof FingerprintSchema>;
+export type FileFingerprint = Static<typeof FingerprintSchema>;
+type Fingerprint = FileFingerprint;
 const EventSchema = Type.Object({
 	seq: Type.Integer({ minimum: 1 }), windowId: Type.String(), role: HistoryRoleSchema,
 	createdAt: Type.Optional(Type.String()), text: Type.String(),
@@ -59,15 +60,19 @@ export function historySummaryCacheRoot(home = homedir(), env = process.env, pla
 	return platform === "darwin" ? join(home, "Library/Caches/notesoup/history") : join(env.XDG_CACHE_HOME || join(home, ".cache"), "notesoup/history");
 }
 
-async function fingerprint(path: string): Promise<Fingerprint> {
+export async function fileFingerprint(path: string): Promise<FileFingerprint> {
 	const info = await stat(path, { bigint: true });
 	if (!info.isFile()) throw new Error("Not a regular transcript file");
 	return { path, dev: String(info.dev), ino: String(info.ino), size: String(info.size), mtimeNs: String(info.mtimeNs), ctimeNs: String(info.ctimeNs) };
 }
-async function unchanged(sources: Fingerprint[]): Promise<boolean> {
-	for (const source of sources) if (JSON.stringify(await fingerprint(source.path)) !== JSON.stringify(source)) return false;
-	return true;
+export async function filesUnchanged(sources: readonly FileFingerprint[]): Promise<boolean> {
+	try {
+		for (const source of sources) if (JSON.stringify(await fileFingerprint(source.path)) !== JSON.stringify(source)) return false;
+		return true;
+	} catch { return false; }
 }
+const fingerprint = fileFingerprint;
+const unchanged = filesUnchanged;
 
 /** One fingerprint per actual decoder read, in root-to-ancestor order; no untracked witnesses. */
 function completeDependencies(path: string, harness: HistorySession["harness"], sources: Fingerprint[], lineage: CodexLineageSource[]): boolean {

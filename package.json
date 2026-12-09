@@ -57,6 +57,9 @@
     "skills",
     "!plugins/claude/types",
     "!plugins/claude/tsconfig.json",
+    "!plugins/paseo/package-lock.json",
+    "!plugins/paseo/test",
+    "!plugins/paseo/node_modules",
     "cordis.patch.yml"
   ],
   "scripts": {

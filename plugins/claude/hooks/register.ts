@@ -422,7 +422,8 @@ async function refreshIdentity($: Engine, state: ResetState): Promise<Identity |
     await syncHistoryWindow($, state)
     return generation === state.generation ? state.identity : undefined
   }
-  const home = await $.env.get("NOTESOUP_HOME") ?? `${await $.env.get("HOME") ?? await $.env.get("USERPROFILE") ?? ""}/.agents/notes`
+  const configuredHome = (await $.env.get("NOTESOUP_HOME"))?.trim()
+  const home = configuredHome ? configuredHome : `${await $.env.get("HOME") ?? await $.env.get("USERPROFILE") ?? ""}/.agents/notes`
   if (generation !== state.generation) return undefined
   forgetSession(state)
   state.identity = { home, sessionId, cwd, agent: "claude", model }

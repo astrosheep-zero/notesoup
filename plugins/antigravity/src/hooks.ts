@@ -5,7 +5,7 @@ import { AntigravityIdentityError, bindingFromHook, contextForBinding, invalidat
 
 const TOOLS = {
 	...DEFAULT_BOOT_TOOL_NAMES,
-	historySentence: "Notesoup has no Antigravity history tool. Record important details in notes rather than relying on a Notesoup history index.",
+	historySentence: "Notesoup has no native Antigravity current-session history; record important details from this conversation in notes. You can still use `history_*` with an explicit `session` selector (such as `*`, `pi:<id>`, `claude:<id>`, or `codex:<id>`) to read or search other local sessions.",
 	budgetParagraph: "Notesoup has no Antigravity context-budget or reset tool. The host manages its own conversation context; this plugin does not promise recovery after native context compaction.",
 };
 const MAX_BOOT_BYTES = 128 * 1024;

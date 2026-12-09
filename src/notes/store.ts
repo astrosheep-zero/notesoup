@@ -3,6 +3,7 @@ import type { Dirent } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { earliestMatchOffsetChars } from "../text-match.js";
+import { withSqliteLock } from "../sqlite-lock.js";
 import { assertAddress, assertGlobPattern, addressFor, canonicalAddressFor, globToRegExp, NAMESPACE_HEADS } from "./address.js";
 import { isFilesystemError } from "./fs-error.js";
 import { snapshotNotesIdentity, type NotesIdentity } from "./identity.js";
@@ -87,13 +88,22 @@ function withPathQueue<T>(path: string, operation: () => Promise<T>): Promise<T>
 	return result;
 }
 
-/** Lock each path once in stable order. Mutations acquire notebook keys before file keys;
- * readers take only file keys; admission scans read atomic files without waiting on readers.
+/** Lock each path once in stable order. Mutations acquire the home write lock before file keys;
+ * readers take only file keys and never write to disk.
  */
 function withPathQueues<T>(paths: string[], operation: () => Promise<T>): Promise<T> {
 	const keys = [...new Set(paths.map(path => resolve(path)))].sort();
 	const lock = (index: number): Promise<T> => index === keys.length ? operation() : withPathQueue(keys[index]!, () => lock(index + 1));
 	return lock(0);
+}
+
+/** Cross-process write lock per notes home; same-process writers queue FIFO without blocking the event loop. */
+function withWriteLock<T>(home: string, operation: () => Promise<T>): Promise<T> {
+	const lockPath = join(home, ".notes-write.lock.sqlite");
+	return withPathQueue(lockPath, async () => {
+		await mkdir(home, { recursive: true });
+		return withSqliteLock(lockPath, 5000, operation);
+	});
 }
 
 function errno(error: unknown): string | undefined {
@@ -324,7 +334,7 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 		const origin = stableOptions.origin === undefined ? undefined : assertOrigin(stableOptions.origin);
 		const path = physicalPath(scope, destination.path, identity, destination.who);
 		const root = scopeDir(scope, identity, destination.who);
-		return withPathQueues([root], () => withPathQueue(path, async () => {
+		return withWriteLock(identity.home, () => withPathQueue(path, async () => {
 			const now = writeStamp();
 			const cleanBody = stripLeadingFrontmatter(content);
 			const existingRaw = await readFileIfExists(path);
@@ -338,8 +348,6 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 				origin: origin ?? "self",
 				createdAt: now,
 				updatedAt: now,
-				lastAccessed: now,
-				accessCount: 0,
 				...(scope === "session" ? { project: identity.projectKey } : {}),
 			};
 			meta.scope = scope;
@@ -365,14 +373,9 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 		return withPathQueue(path, async () => {
 			const raw = await readFileIfExists(path);
 			if (raw === undefined) return undefined;
-			const now = Date.now();
-			const parsed = parseNote(raw, now);
-			// Named notebooks, and every read during a dream, leave no access stamp.
-			if (identity.dreaming !== undefined || ((scope === "project" || scope === "session") && destination.who !== undefined)) return { meta: { ...parsed.meta, scope }, body: parsed.body, resolvedScope: scope };
-			// A read records its own access, exactly as a write records an edit.
-			const meta: NoteMeta = { ...parsed.meta, scope, lastAccessed: now, accessCount: (typeof parsed.meta.accessCount === "number" ? parsed.meta.accessCount : 0) + 1 };
-			await atomicWrite(path, serializeNote(meta, parsed.body));
-			return { meta, body: parsed.body, resolvedScope: scope };
+			const parsed = parseNote(raw);
+			// Reads are strictly read-only and never rewrite the file on disk.
+			return { meta: { ...parsed.meta, scope }, body: parsed.body, resolvedScope: scope };
 		});
 	}
 
@@ -466,7 +469,7 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 			if (moved) await rm(fromPath, { force: true });
 			return { meta, warnings: noteWarnings(next, effectiveNotePolicy(meta, noteFileName(destination.path)), meta.description), applied, resolvedScope: scope, change, moved, replacedCrumpledTarget: moved && targetRaw !== undefined };
 		};
-		return withPathQueues([fromRoot, root], () => withPathQueues([fromPath, path], mutate));
+		return withWriteLock(identity.home, () => withPathQueues([fromPath, path], mutate));
 	}
 
 	/** Moving alone shares validation and persistence with a combined edit-and-move. */
@@ -480,7 +483,7 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 		const target = assertAddress(address);
 		assertWritableNamespace(target.scope, target.who, identity);
 		const path = physicalPath(target.scope, target.path, identity, target.who);
-		return withPathQueues([scopeDir(target.scope, identity, target.who)], () => withPathQueue(path, async () => {
+		return withWriteLock(identity.home, () => withPathQueue(path, async () => {
 			const raw = await readFileIfExists(path);
 			if (raw === undefined) throw new NoteError("not_found", `No note at ${noteIdentity(identity, address).address}.`);
 			assertDreamNote(target.scope, target.who, identity, raw, address);

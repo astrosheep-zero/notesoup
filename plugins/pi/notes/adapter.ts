@@ -5,8 +5,8 @@ import { projectKey, slugify, type NotesIdentity } from "../../../src/notes/inde
 
 /** Pi's default notes root; environment access stays on the host side of the library boundary. */
 export function notesRoot(): string {
-	const override = process.env.NOTESOUP_HOME;
-	return override && override.length > 0 ? resolve(override) : join(homedir(), ".agents", "notes");
+	const override = process.env.NOTESOUP_HOME?.trim();
+	return override ? resolve(override) : join(homedir(), ".agents", "notes");
 }
 
 /** Translate the current Pi runtime into a fresh, explicit identity snapshot. */

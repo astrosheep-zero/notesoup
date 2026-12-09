@@ -53,9 +53,9 @@ test("a dream opens one other project, writes its notes, deletes only crumpled o
 	const begun = await dreamBegin.execute({ cwd: betaDir }, notesToolContext(me, alphaDir), state);
 	assert.ok(begun.ok);
 	assert.deepEqual(begun.data.files.map(f => f.address).sort(), ["@projects/beta/rule.md", "@sessions/b1/checkpoint.md", "@sessions/b2/trash.md"]);
-	assert.ok(begun.data.files.every(f => typeof f.last_accessed === "string"), "the dream's list shows each note's last access");
 	const beganText = dreamBegin.render(begun);
-	assert.match(beganText, /\| accessed /);
+	assert.match(beganText, /\| updated /);
+	assert.doesNotMatch(beganText, /\| accessed /);
 	assert.match(beganText, new RegExp(`^dreaming over beta \\(baseline [0-9a-f]+, project_root ${betaDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`));
 	assert.equal(beganText.split(betaDir).length - 1, 1, "the project root is printed once in the header, not on every row");
 	assert.doesNotMatch(beganText, /pinned false|budget 4096|readonly false/, "path-default policy adds no row noise");
@@ -70,9 +70,10 @@ test("a dream opens one other project, writes its notes, deletes only crumpled o
 	const read = await notesRead.execute({ address: "@human/none" }, ident());
 	assert.equal(read.ok, false);
 	await createNotesStore(me).write("@human/pref", "p");
-	const before = (await createNotesStore(me).list({ glob: "@human/**" }))[0]!.meta.accessCount;
+	const prefPath = join(home, "human", "pref.md");
+	const beforeRaw = await fs.readFile(prefPath, "utf8");
 	assert.ok((await notesRead.execute({ address: "@human/pref" }, ident())).ok);
-	assert.equal((await createNotesStore(me).list({ glob: "@human/**" }))[0]!.meta.accessCount, before, "dream reads leave no stamp");
+	assert.equal(await fs.readFile(prefPath, "utf8"), beforeRaw, "reads leave storage untouched");
 
 	assert.equal((await dreamForget.execute({ address: "@sessions/b1/checkpoint" }, me, state)).ok, false, "live notes refuse");
 	assert.ok((await dreamForget.execute({ address: "@sessions/b2/trash" }, me, state)).ok);
@@ -151,39 +152,28 @@ test("baseline failure releases pending ownership and permits a retry", async (t
 	assert.ok((await dreamEnd.execute({}, me, state)).ok);
 });
 
-test("dream_begin reports the stored access, and dream reads do not refresh it", async (t) => {
+test("dream_begin lists updated timestamps and reads never rewrite stored files", async (t) => {
 	const { home, as } = fixture(t);
 	const me = as("s", "alpha");
 	const state: DreamState = {};
 	const old = "2026-01-01T08:00:00.000+08:00";
-	writeFileSync(join(home, "project", "alpha", "stale.md"), `---\norigin: self\ncreatedAt: ${old}\nupdatedAt: ${old}\nlastAccessed: ${old}\naccessCount: 0\n---\n\nbody`);
+	const stalePath = join(home, "project", "alpha", "stale.md");
+	const original = `---\norigin: self\ncreatedAt: ${old}\nupdatedAt: ${old}\nlastAccessed: ${old}\naccessCount: 0\n---\n\nbody`;
+	writeFileSync(stalePath, original);
 
 	const first = await dreamBegin.execute({}, notesToolContext(me, "/work/alpha"), state);
 	assert.ok(first.ok);
 	const row = first.data.files[0]!;
 	assert.equal(row.address, "@projects/alpha/stale.md");
-	assert.equal(Date.parse(row.last_accessed), Date.parse(old), "the dream shows the pre-dream access");
-	assert.ok(dreamBegin.render(first).includes(` | accessed ${row.last_accessed}`));
+	assert.equal(Date.parse(row.updated_at), Date.parse(old));
+	assert.ok(dreamBegin.render(first).includes(` | updated ${row.updated_at}`));
 	const read = await notesRead.execute({ address: "@project/stale" }, notesToolContext(dreamingIdentity(me, state), "/work/alpha"));
 	assert.ok(read.ok && read.data.text === "body");
-	const during = (await createNotesStore(me).list({ glob: "@project/**" }))[0]!;
-	assert.equal(during.meta.lastAccessed, Date.parse(old));
-	assert.equal(during.meta.accessCount, 0, "dream reads leave storage untouched");
-	assert.ok((await dreamEnd.execute({}, me, state)).ok);
-
-	const second = await dreamBegin.execute({}, notesToolContext(me, "/work/alpha"), state);
-	assert.ok(second.ok);
-	assert.equal(second.data.files[0]!.last_accessed, row.last_accessed, "a later dream sees the same pre-dream access");
+	assert.equal(await fs.readFile(stalePath, "utf8"), original, "dream reads leave storage untouched");
 	assert.ok((await dreamEnd.execute({}, me, state)).ok);
 
 	assert.ok((await notesRead.execute({ address: "@project/stale" }, notesToolContext(me, "/work/alpha"))).ok);
-	const after = (await createNotesStore(me).list({ glob: "@project/**" }))[0]!;
-	assert.equal(after.meta.accessCount, 1, "ordinary reads still stamp storage");
-	const third = await dreamBegin.execute({}, notesToolContext(me, "/work/alpha"), state);
-	assert.ok(third.ok);
-	assert.equal(Date.parse(third.data.files[0]!.last_accessed), after.meta.lastAccessed);
-	assert.ok(after.meta.lastAccessed > Date.parse(old));
-	assert.ok((await dreamEnd.execute({}, me, state)).ok);
+	assert.equal(await fs.readFile(stalePath, "utf8"), original, "ordinary reads also leave storage untouched");
 });
 
 test("dream_begin bounds the complete rendered snapshot, not JSON", async (t) => {
@@ -191,14 +181,14 @@ test("dream_begin bounds the complete rendered snapshot, not JSON", async (t) =>
 	const me = as("s", "alpha"), state: DreamState = {};
 	t.after(() => abandonDream(state));
 	const store = createNotesStore(me);
-	for (let i = 0; i < 120; i++) await store.write(`@project/note-${i}`, "body", { description: "\\".repeat(160) });
+	for (let i = 0; i < 160; i++) await store.write(`@project/note-${i}`, "body", { description: "\\".repeat(160) });
 	const result = await dreamBegin.execute({}, notesToolContext(me, alphaDir), state);
 	assert.ok(result.ok);
 	const text = dreamBegin.render(result);
 	assert.ok(Buffer.byteLength(text) <= TOOL_OUTPUT_MAX_BYTES);
 	assert.ok(Buffer.byteLength(JSON.stringify(result.data)) > TOOL_OUTPUT_MAX_BYTES, "JSON is not charged");
 	assert.ok(result.data.more > 0);
-	assert.equal(result.data.files.length + result.data.more, 120);
+	assert.equal(result.data.files.length + result.data.more, 160);
 	assert.match(text, new RegExp(`^dreaming over alpha \\(baseline [0-9a-f]+, project_root ${alphaDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`));
 	assert.match(text, /more matching notes omitted/);
 });

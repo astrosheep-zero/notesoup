@@ -1200,18 +1200,9 @@ test("Claude skill projections stay byte-identical to canonical shared files and
     readFileSync(join(process.cwd(), "plugins/claude/skills/notesoup-guide/SKILL.md")),
     readFileSync(join(process.cwd(), "skills/notesoup-guide/SKILL.md")),
   );
-  assert.deepEqual(
-    readFileSync(join(process.cwd(), "plugins/claude/skills/dream/SKILL.md")),
-    readFileSync(join(process.cwd(), "skills/dream/SKILL.md")),
-  );
-  assert.deepEqual(
-    readFileSync(join(process.cwd(), "plugins/claude/playbook.md")),
-    readFileSync(join(process.cwd(), "playbook.md")),
-  );
+  assert.equal(existsSync(join(process.cwd(), "plugins/claude/skills/dream/SKILL.md")), false, "Claude does not ship the Pi-only dream skill");
+  assert.equal(existsSync(join(process.cwd(), "plugins/claude/playbook.md")), false, "Claude does not ship the dream playbook");
   assert.equal(claudePluginOwnedBareCommands().size, 0, "no plugin skill shares the plugin's own bare slash-command name");
-  const skill = readFileSync(join(process.cwd(), "plugins/claude/skills/dream/SKILL.md"), "utf8");
-  assert.match(skill, /\.\.\/\.\.\/playbook\.md/);
-  assert.doesNotMatch(skill, /Claude.*runner|dream runner/i);
 });
 
 test("Claude Mod keeps the turn latch through subagent turns", async (t) => {

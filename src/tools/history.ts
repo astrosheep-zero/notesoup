@@ -124,8 +124,18 @@ async function loadNamedSession(context: HistoryContext, selector: SessionSelect
 	return loaded.ok ? success({ ...loaded.data, session: sessionIdentity(target.data) }) : loaded;
 }
 
+async function loadCurrent(context: HistoryContext): Promise<Outcome<HistoryProjection>> {
+	const projection = await currentHistory(context);
+	return projection !== undefined
+		? success(projection)
+		: failure("history_unavailable", "Current-session history is unavailable here; pass a session selector (e.g. \"*\", \"pi:<id>\", \"claude:<id>\", or \"codex:<id>\") to query other local sessions.");
+}
+
 async function loadTimeline(context: HistoryContext, session: string | undefined, tool: string): Promise<Outcome<{ projection: HistoryProjection; notice?: string; session?: string }>> {
-	if (session === undefined) return success({ projection: await currentHistory(context) });
+	if (session === undefined) {
+		const loaded = await loadCurrent(context);
+		return loaded.ok ? success({ projection: loaded.data }) : loaded;
+	}
 	const selector = parseSessionSelector(session);
 	if (!selector.ok) return selector;
 	if (selector.data.wildcard) return failure("invalid_session", `${tool} needs one session ID or prefix. Use history_list or history_search for wildcards.`);
@@ -264,8 +274,11 @@ export const historySearch: Operation<typeof historySearchParameters, SearchPage
 		const collector = new CorpusCollector(scoped);
 		const notices: string[] = [];
 		let session: string | undefined;
-		if (params.session === undefined) collector.addMatches("", await currentHistory(context));
-		else {
+		if (params.session === undefined) {
+			const loaded = await loadCurrent(context);
+			if (!loaded.ok) return loaded;
+			collector.addMatches("", loaded.data);
+		} else {
 			const selector = parseSessionSelector(params.session);
 			if (!selector.ok) return selector;
 			const corpus = "corpus" in context ? context.corpus : undefined;

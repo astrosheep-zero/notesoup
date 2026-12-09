@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +20,7 @@ test("standalone notes API persists camelCase metadata, edits, lists and searche
 	const read = (await notes.read("checkpoint.md"))!;
 	assert.equal(read.body, "alpha\nneedle 😀");
 	assert.equal(read.meta.origin, "user");
-	assert.equal(read.meta.accessCount, 1);
+	assert.equal(read.meta.accessCount, undefined);
 	assert.equal(await notes.read("missing.md"), undefined);
 	const edited = await notes.update("checkpoint", [{ oldText: "alpha", newText: "beta" }]);
 	assert.deepEqual(edited.change, { kind: "body", before: "alpha\nneedle 😀", after: "beta\nneedle 😀" });
@@ -80,12 +81,11 @@ test("same-file read/modify/write operations serialize across stores and markdow
 	await Promise.all([firstEdit, secondEdit]);
 	assert.equal((await notes.read("shared"))?.body, "A\nB", "edits through address aliases retain both changes");
 
-	const before = (await notes.read("shared"))!.meta.accessCount;
+	const file = join(home, "pi/session/session-a/shared.md");
+	const beforeRead = readFileSync(file, "utf8");
 	const [readA, readB] = await Promise.all([notes.read("shared.md"), other.read("shared")]);
 	assert.ok(readA && readB);
-	assert.equal((await notes.list())[0]?.meta.accessCount, before + 2, "parallel reads do not lose access-counter updates");
-
-	const file = join(home, "pi/session/session-a/shared.md");
+	assert.equal(readFileSync(file, "utf8"), beforeRead, "parallel reads leave stored bytes untouched");
 	const stableEdits = [{ oldText: "A", newText: "first" }];
 	const operation = notes.update("shared", stableEdits);
 	stableEdits[0]!.newText = "mutated after call";
@@ -135,16 +135,16 @@ test("list and search share scoped glob scans and search offsets count Unicode c
 	assert.equal(Array.from(body).slice(sessionMatch.offsetChars).join(""), "needle in session", "the body offset counts the emoji as one code point and lands on the match");
 });
 
-test("search offsets address the body and never move when access metadata grows", async (t) => {
-	const { notes } = fixture(t);
+test("search offsets address the body and reads never rewrite frontmatter", async (t) => {
+	const { home, notes } = fixture(t);
 	await notes.write("counted.md", "needle here");
+	const file = join(home, "pi/session/session-a/counted.md");
+	const before = readFileSync(file, "utf8");
 	const offsetOf = async () => (await notes.search(["needle"])).find((row) => row.address === "counted.md")!.matches[0]!.offsetChars;
 	assert.equal(await offsetOf(), 0, "a match at the first body character has body offset 0");
-	// Walk the access counter across a digit boundary; an offset into the serialized file
-	// would shift by one character here, because the rewrite adds a digit to the frontmatter.
 	for (let read = 0; read < 12; read++) await notes.read("counted.md");
-	assert.equal((await notes.list()).find((row) => row.address === "counted.md")!.meta.accessCount, 12);
-	assert.equal(await offsetOf(), 0, "reads that rewrite access metadata do not move the match");
+	assert.equal(readFileSync(file, "utf8"), before, "repeated reads leave disk bytes unchanged");
+	assert.equal(await offsetOf(), 0);
 
 	await notes.write("front.md", `---\nbig: ${"x".repeat(200)}\n---\n\nneedle later`);
 	const frontMatch = (await notes.search(["needle"])).find((row) => row.address === "front.md")!.matches[0]!;
@@ -181,7 +181,6 @@ test("rename moves a note with metadata intact across scopes and refuses live ta
 	const moved = await notes.rename("old-name.md", "@project/new-name.md");
 	assert.equal(moved.meta.createdAt, written.meta.createdAt, "createdAt survives the move");
 	assert.equal(moved.meta.origin, "user");
-	assert.equal(moved.meta.accessCount, 1, "accessCount survives the move");
 	assert.ok(moved.meta.updatedAt >= written.meta.updatedAt, "updatedAt is bumped");
 	assert.equal(moved.meta.project, undefined, "leaving the session scope drops project ownership");
 	assert.equal(moved.replacedCrumpledTarget, false);
@@ -315,9 +314,50 @@ test("a hand-written quoted numeric extra survives a rewrite as a string", async
 	const path = join(home, "pi/session/session-a/typed.md");
 	writeFileSync(path, readFileSync(path, "utf8").replace("\n---\n\n", "\ncount: \"1\"\n---\n\n"));
 	assert.equal((await notes.read("typed"))?.meta.count, "1", "a quoted scalar is read as text");
+	await notes.update("typed", [{ oldText: "body", newText: "updated" }]);
 	const raw = readFileSync(path, "utf8");
 	assert.match(raw, /^count: "1"$/m, "a bare 1 would read back as a number");
 	assert.match(raw, /^origin: self$/m, "an ordinary string still stays bare");
+});
+
+test("cross-process concurrent updates and pin admission serialize via the home SQLite write lock", { timeout: 20_000 }, async (t) => {
+	const { context, notes } = fixture(t);
+	await notes.write("@project/shared", "alpha\nbeta\ngamma\ndelta");
+	const notesUrl = new URL("../src/notes/index.js", import.meta.url).href;
+	const runChild = (script: string, payload: unknown) => new Promise<{ code: number | null; stderr: string }>((resolveChild, reject) => {
+		const child = spawn(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(payload)], { stdio: ["ignore", "ignore", "pipe"] });
+		let stderr = "";
+		child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+		child.on("error", reject);
+		child.on("close", (code) => resolveChild({ code, stderr }));
+	});
+	const editScript = `
+		import { createNotesStore } from ${JSON.stringify(notesUrl)};
+		const { identity, from, to } = JSON.parse(process.argv[1]);
+		await createNotesStore(identity).update("@project/shared", [{ oldText: from, newText: to }]);
+	`;
+	const editResults = await Promise.all([
+		runChild(editScript, { identity: context, from: "alpha", to: "A" }),
+		runChild(editScript, { identity: context, from: "beta", to: "B" }),
+		runChild(editScript, { identity: context, from: "gamma", to: "C" }),
+		runChild(editScript, { identity: context, from: "delta", to: "D" }),
+	]);
+	assert.ok(editResults.every((r) => r.code === 0), JSON.stringify(editResults));
+	assert.equal((await notes.read("@project/shared"))?.body, "A\nB\nC\nD", "concurrent cross-process edits keep every change");
+
+	const pinScript = `
+		import { createNotesStore, NoteError } from ${JSON.stringify(notesUrl)};
+		const { identity, index } = JSON.parse(process.argv[1]);
+		try {
+			await createNotesStore(identity).write(\`@project/pin-\${index}\`, "pinned", { pinned: true });
+		} catch (error) {
+			if (error instanceof NoteError && error.code === "pin_limit") process.exit(42);
+			throw error;
+		}
+	`;
+	const pinResults = await Promise.all(Array.from({ length: 8 }, (_, index) => runChild(pinScript, { identity: context, index })));
+	assert.equal(pinResults.filter((r) => r.code === 0).length, 5, JSON.stringify(pinResults));
+	assert.equal(pinResults.filter((r) => r.code === 42).length, 3, JSON.stringify(pinResults));
 });
 
 test("writing keeps an existing note's origin unless the caller names one", async (t) => {

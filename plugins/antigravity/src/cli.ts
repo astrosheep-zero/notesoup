@@ -1,11 +1,21 @@
-import { runToolServer } from "../../mcp/server.js";
-import { createNoteTools } from "../../mcp/operations.js";
+import { runToolServer, type Meta } from "../../mcp/server.js";
+import { bindOperation, createNoteTools } from "../../mcp/operations.js";
+import type { HistoryContext } from "../../../src/history/corpus.js";
+import { localHistoryCorpus } from "../../../src/history/local.js";
+import { historyList, historyRead, historySearch } from "../../../src/tools/history.js";
 import { preInvocation } from "./hooks.js";
 import { resolveContext } from "./identity.js";
 
 async function main(): Promise<void> {
 	if (process.argv[2] === "mcp") {
-		await runToolServer({ name: "notesoup", ...createNoteTools(meta => resolveContext(meta)) });
+		const history = async (meta: Meta): Promise<HistoryContext> => {
+			await resolveContext(meta);
+			return { corpus: localHistoryCorpus({}) };
+		};
+		await runToolServer({
+			name: "notesoup",
+			...createNoteTools(meta => resolveContext(meta), [bindOperation(historyList, history), bindOperation(historySearch, history), bindOperation(historyRead, history)]),
+		});
 		return;
 	}
 	if (process.argv[2] !== "pre-invocation") throw new Error("Expected mcp or pre-invocation.");

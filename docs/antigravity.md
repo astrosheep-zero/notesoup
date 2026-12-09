@@ -1,6 +1,6 @@
 # Antigravity CLI
 
-Notesoup provides a native **Antigravity CLI 1.5.17** plugin: a first-invocation notes boot and the four notes operations. It shares the same notes store, names, addressing, schemas, and rendering as the Pi and other Notesoup hosts. It does not implement native Antigravity history, context-budget reporting or context reset/compaction recovery.
+Notesoup provides a native **Antigravity CLI 1.5.17** plugin: a first-invocation notes boot, the four notes operations, and read-only cross-harness `history_*` queries over other local Pi, Claude, and Codex sessions. It shares the same notes store, names, addressing, schemas, and rendering as the Pi and other Notesoup hosts. It does not implement native Antigravity current-session history, context-budget reporting, or context reset/compaction recovery.
 
 ## Install
 
@@ -13,7 +13,7 @@ agy plugin install plugins/antigravity
 agy plugin list
 ```
 
-For upgrades, repeat `agy plugin install` with the new build. Start or resume a conversation after installation. Notesoup does not request permissive global tool settings; approve its MCP calls using Antigravity's ordinary permissions. Its native MCP server appears as `notesoup_notesoup`, with `notes_write`, `notes_update`, `notes_read`, and `notes_list`.
+For upgrades, repeat `agy plugin install` with the new build. Start or resume a conversation after installation. Notesoup does not request permissive global tool settings; approve its MCP calls using Antigravity's ordinary permissions. Its native MCP server appears as `notesoup_notesoup`, with `notes_write`, `notes_update`, `notes_read`, `notes_list`, `history_list`, `history_search`, and `history_read`. Calling `history_*` without an explicit `session` selector refuses with `history_unavailable`, while explicit selectors (such as `*`, `pi:<id>`, `claude:<id>`, or `codex:<id>`) read local Pi/Claude/Codex transcripts through the shared read-only corpus.
 
 Run `agy plugin disable notesoup` to disable the hooks and tools or `agy plugin uninstall notesoup` to remove the plugin. Neither command deletes the notes library. The default notes location is `~/.agents/notes`; set an absolute `NOTESOUP_HOME` before launching `agy` to use a different library.
 

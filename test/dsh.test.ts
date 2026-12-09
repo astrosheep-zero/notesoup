@@ -17,7 +17,7 @@ import { dshFixture } from "./helpers/dsh.js";
 import { decodeHistory } from "../plugins/dsh/history.js";
 import { checkpointSnapshot, notesIdentity, recoverSnapshot, WINDOW_RECORD } from "../plugins/dsh/window.js";
 import { measureBudget } from "../plugins/dsh/budget.js";
-import { COUNTDOWN_LINE, FORCED_CONTINUATIONS, NORMAL_CONTINUATIONS } from "../src/budget/text.js";
+import { BETWEEN_TURNS_CONTINUATIONS, COUNTDOWN_LINE, FORCED_CONTINUATIONS, NORMAL_CONTINUATIONS } from "../src/budget/text.js";
 import { preflight } from "../plugins/dsh/engine.js";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { BasicCompactionEngine } from "@deepseek-ai/dsh-compaction-basic";
@@ -48,11 +48,20 @@ test("dsh registered tools query other DSH sessions and foreign Pi files through
 	const { ctx, create, directory } = await dshFixture(t);
 	const roots = isolateHistoryRoots(t, directory);
 	await writePiTranscript(roots.pi, "foreign-pi");
-	const reader = await create(undefined, "reader"), target = await create(undefined, "target");
+	const reader = await create(undefined, "reader"), target = await create(undefined, "target"), untouched = await create(undefined, "untouched");
 	target.session.append("user/message", prompt("DSH needle"), { surfaceOp: "append" });
+	untouched.session.append("user/message", prompt("unrelated"), { surfaceOp: "append" });
+	const readIds: string[] = [];
+	const origReadSession = ctx.sessionQuery.readSession.bind(ctx.sessionQuery);
+	t.mock.method(ctx.sessionQuery, "readSession", async (id: SessionId, ...rest: unknown[]) => {
+		readIds.push(id);
+		return (origReadSession as (id: SessionId, ...args: unknown[]) => ReturnType<typeof origReadSession>)(id, ...rest);
+	});
 	const invoke = (name: string, args: Record<string, unknown>) => ctx.tools.execute({ name, arguments: args, agent: reader, callId: ToolCallId("cross-session"), signal: new AbortController().signal });
 	const listed = await invoke("history_search", { session: "dsh:tar", query: "needle" });
 	assert.equal(listed.isError, false, JSON.stringify(listed));
+	assert.equal(readIds.includes(untouched.session.id), false, "DSH session discovery stays lazy and does not read unrelated sessions");
+	t.mock.restoreAll();
 	assert.equal(typeof listed.value, "string");
 	const header = /^=== session dsh:target ===\nseq (\d+) \| user(?: \|[^\n]*)?$/m.exec(listed.value as string);
 	assert.ok(header);
@@ -75,9 +84,10 @@ test("dsh boot freezes across note writes, rotates before the next wire request,
 	await run(agent, "old secret conversation");
 	assert.equal(mock.requests.length, 3);
 	assert.equal(system(mock.requests[0]!), system(mock.requests[1]!));
-	assert.notEqual(system(mock.requests[1]!), system(mock.requests[2]!));
-	assert.equal(system(mock.requests[0]!).includes("recover me"), false);
-	assert.equal(system(mock.requests[2]!).includes("recover me {{literal}}"), true);
+	assert.equal(system(mock.requests[1]!), system(mock.requests[2]!), "system prompt holds fixed protocol only, never mutable notes");
+	assert.equal(system(mock.requests[2]!).includes("recover me"), false, "writable notes never enter system prompt");
+	assert.equal(JSON.stringify(mock.requests[0]!.messages).includes("recover me"), false);
+	assert.equal(JSON.stringify(mock.requests[2]!.messages).includes("recover me {{literal}}"), true);
 	assert.equal(JSON.stringify(mock.requests[2]!.messages).includes("old secret conversation"), false);
 	assert.equal(mock.requests[2]!.messages.length, 1);
 	assert.equal(engine.windows.get(agent.session).snapshot.window, 1);
@@ -88,7 +98,7 @@ test("dsh boot freezes across note writes, rotates before the next wire request,
 	if (summary.type === "compaction/summary") {
 		assert.equal(summary.data.provider, "notesoup");
 		assert.equal(summary.data.llmStreamCall, undefined);
-		assert.equal(summary.data.shadowedSeqs.length, 5);
+		assert.equal(summary.data.shadowedSeqs.length, 6);
 	}
 	const markers = events.map(pluginRecordOf).filter((record) => record?.type === WINDOW_RECORD);
 	assert.equal(markers.length, 2);
@@ -168,7 +178,8 @@ test("dsh native fork rebinds boot and notes tools to the child without changing
 		assert.equal(((history.value as string).match(/^seq \d+ \| user(?: \| [^|\n]+)?$/gm) ?? []).length, 1);
 	}
 	await run(child, "continue in child");
-	assert.ok(system(mock.requests.at(-1)!).includes(snapshot.boot));
+	assert.ok(JSON.stringify(mock.requests.at(-1)!.messages).includes(JSON.stringify(snapshot.boot).slice(1, -1)));
+	assert.equal(system(mock.requests.at(-1)!).includes("child-handoff.md"), false);
 	assert.equal(engine.windows.get(parent.session).snapshot, parentSnapshot);
 	assert.deepEqual(parent.session.snapshotEvents(), parentEvents);
 });
@@ -255,7 +266,7 @@ test("dsh transaction keeps node zero, resets tiny spans, refuses partial spans,
 	assert.equal(session.snapshotEvents().at(-1)!.type, "compaction/end");
 	t.mock.restoreAll();
 	const result = await engine.compactRegion(nodes[1]!, nodes.at(-1)!, agent);
-	assert.equal(result.shadowedSeqs.length, 2);
+	assert.equal(result.shadowedSeqs.length, 3);
 	assert.equal(session.surface.nodes.length, 2);
 	assert.equal(session.surface.nodes[0], head);
 	assert.equal(engine.windows.get(session).snapshot.window, 1);
@@ -328,41 +339,53 @@ test("dsh budget follows configured host reserve, close-out tool runs across ste
 	const dshWarning = agent.session.snapshotEvents().find((event) => event.type === "user/message" && event.data.source.kind === "notesoup-budget" && event.data.source.phase === "warning");
 	assert.ok(dshWarning && dshWarning.type === "user/message");
 	assert.ok(contentText(dshWarning.data.content).endsWith(COUNTDOWN_LINE), "the dsh notice ends with the shared countdown line");
-	mock.script.push({ text: "hard", inputTokens: 145000 }, { text: "recovered" });
+	mock.script.push({ text: "hard", inputTokens: 145000 });
 	await run(agent, "hard reserve");
 	assert.equal(engine.windows.get(agent.session).snapshot.window, 2);
-	assert.equal(mock.requests.length, 6);
+	assert.equal(mock.requests.length, 5, "clean post-answer hard reserve rotates quietly without a ghost continuation turn");
 });
 
-test("dsh draws one reset paragraph for its origin and reuses it for the steered copy", async (t) => {
+test("dsh empty_brain honors last_word and terminate, and budget rollovers choose betweenTurns vs mid-flight continuations", async (t) => {
 	const random = Math.random;
 	Math.random = () => 0;
 	try {
 		const { engine, create, mock } = await dshFixture(t, { thresholdRatio: 0.7, headroomTokens: 32768 });
 		const agent = await create();
-		// The model's own empty_brain call opens the normal handoff.
-		mock.script.push({ tool: "empty_brain", input: {} }, { text: "fresh" });
+		// The model's own empty_brain call opens the normal handoff and carries last_word.
+		mock.script.push({ tool: "empty_brain", input: { last_word: "finish PR" } }, { text: "fresh" });
 		await run(agent, "model asked");
 		const modelCheckpoint = agent.session.eventAt(agent.session.surface.nodes[1]!)!;
 		if (modelCheckpoint.type !== "user/message") assert.fail("a reset must write a checkpoint message");
 		const modelText = contentText(modelCheckpoint.data.content);
-		assert.ok(modelText.endsWith(`${NORMAL_CONTINUATIONS[0]}\n</notesoup-continuation>`), "the model's call draws the normal pool");
+		assert.ok(modelText.includes(`${NORMAL_CONTINUATIONS[0]}\n</notesoup-continuation>`), "the model's call draws the normal pool");
+		assert.ok(modelText.endsWith("*You peel a sticky note off your forehead.*\nfinish PR"), "last_word rides the checkpoint");
 		assert.equal(FORCED_CONTINUATIONS.some((line) => modelText.includes(line)), false);
 
-		// A budget cutoff happens without a call, and its one draw serves both representations.
-		mock.script.push({ text: "hard", inputTokens: 145000 }, { text: "recovered" });
-		await run(agent, "nobody asked");
+		// terminate:true stops cleanly after resetting without waking a fresh-window model turn.
+		const beforeTerminate = mock.requests.length;
+		mock.script.push({ tool: "empty_brain", input: { last_word: "wait for human", terminate: true } });
+		await run(agent, "stop after wipe");
+		assert.equal(mock.requests.length, beforeTerminate + 1, "terminate:true makes no post-reset continuation call");
 		assert.equal(engine.windows.get(agent.session).snapshot.window, 2);
+
+		// A mid-turn budget cutoff (during a tool loop) draws FORCED_CONTINUATIONS and continues.
+		mock.script.push({ tool: "notes_write", input: { address: "mid", content: "x" }, inputTokens: 145000 }, { text: "mid recovered" });
+		await run(agent, "mid flight");
+		assert.equal(engine.windows.get(agent.session).snapshot.window, 3);
 		const checkpoints = agent.session.snapshotEvents().filter((event) => event.type === "user/message" && event.data.source.kind === "compact-checkpoint");
-		assert.equal(checkpoints.length, 2);
-		const budgetCheckpoint = checkpoints[1]!;
-		if (budgetCheckpoint.type !== "user/message") assert.fail("the budget reset must write a checkpoint message");
-		const budgetText = contentText(budgetCheckpoint.data.content);
-		assert.ok(budgetText.endsWith(`${FORCED_CONTINUATIONS[0]}\n</notesoup-continuation>`), "a budget cutoff draws the forced pool");
-		assert.equal(NORMAL_CONTINUATIONS.some((line) => budgetText.includes(line)), false);
-		const steered = agent.session.snapshotEvents().filter((event) => event.type === "user/message" && event.data.source.kind === "notesoup-continuation").at(-1);
-		assert.ok(steered && steered.type === "user/message", "the budget reset steers its continuation");
-		assert.equal(contentText(steered.data.content), FORCED_CONTINUATIONS[0], "the steered copy is the same artifact, never a second draw");
+		const midCheckpoint = checkpoints.at(-1)!;
+		if (midCheckpoint.type !== "user/message") assert.fail("mid-turn cutoff must write a checkpoint");
+		assert.ok(contentText(midCheckpoint.data.content).endsWith(`${FORCED_CONTINUATIONS[0]}\n</notesoup-continuation>`), "mid-turn cutoff draws forced mid-flight pool");
+
+		// A clean post-answer hard reserve rotates quietly between turns with BETWEEN_TURNS_CONTINUATIONS.
+		const beforeQuiet = mock.requests.length;
+		mock.script.push({ text: "done answering", inputTokens: 145000 });
+		await run(agent, "clean stop");
+		assert.equal(mock.requests.length, beforeQuiet + 1, "between-turns rollover sends no ghost turn");
+		assert.equal(engine.windows.get(agent.session).snapshot.window, 4);
+		const quietCheckpoint = agent.session.snapshotEvents().filter((event) => event.type === "user/message" && event.data.source.kind === "compact-checkpoint").at(-1)!;
+		if (quietCheckpoint.type !== "user/message") assert.fail("between-turns rollover must write a checkpoint");
+		assert.ok(contentText(quietCheckpoint.data.content).endsWith(`${BETWEEN_TURNS_CONTINUATIONS[0]}\n</notesoup-continuation>`), "between-turns rollover draws betweenTurns pool");
 	} finally {
 		Math.random = random;
 	}
@@ -452,7 +475,7 @@ test("dsh idle reset flushes; an async changed surface and persistence failure d
 	});
 	await assert.rejects(engine.compactNow(agent, new AbortController().signal), code("changed"));
 	assert.equal(engine.windows.get(agent.session).snapshot, previous);
-	assert.equal(agent.session.surface.nodes.length, 4);
+	assert.equal(agent.session.surface.nodes.length, 5);
 	t.mock.restoreAll();
 	let flushes = 0;
 	const stop = ctx.on("session/flush", () => { flushes++; throw new Error("disk failure"); });
@@ -480,7 +503,7 @@ test("dsh abort during mint leaves the previous boot and balanced lock; budget r
 	});
 	await assert.rejects(engine.compactNow(agent, cancel.signal), code("CANCELLED"));
 	assert.equal(engine.windows.get(agent.session).snapshot, previous);
-	assert.equal(agent.session.surface.nodes.length, 3);
+	assert.equal(agent.session.surface.nodes.length, 4);
 	assert.equal(agent.session.snapshotEvents().at(-1)?.type, "compaction/end");
 	t.mock.restoreAll();
 	await assert.rejects(measureBudget(ctx, agent, { ...engine.config, headroomTokens: 200000 }), code("BUDGET_CONFIG"));

@@ -1,8 +1,10 @@
 /** Native Codex facts shared by hook boot and MCP history; no second parser and no invented window. */
+import { realpath } from "node:fs/promises";
 import { DEFAULT_BOOT_TOOL_NAMES } from "../../../src/boot/text.js";
 import { renderBootBlock, type BootWindowTree } from "../../../src/boot/render.js";
 import type { NotesSnapshot } from "../../../src/boot/snapshot.js";
-import { readCodexTranscript, type CodexRecord, type CodexTranscriptSource, type CodexTranscriptState } from "../../../src/history/codex-transcript.js";
+import { createCodexTranscriptReader, readCodexTranscript, validateCodexLineageSources, type CodexLineageSource, type CodexRecord, type CodexTranscriptReader, type CodexTranscriptSource, type CodexTranscriptState } from "../../../src/history/codex-transcript.js";
+import { fileFingerprint, filesUnchanged, type FileFingerprint } from "../../../src/history/summary-cache.js";
 import { CODEX_PRE_RESET_HINTS, CODEX_WIPE_SENTENCE } from "./text.js";
 
 export type CodexSource = CodexTranscriptSource;
@@ -86,8 +88,11 @@ export function renderCodexBoot(input: {
 }
 
 /** One parser and one validation point for both the boot and its dedupe evidence. */
-export async function readStartState(source: CodexSource): Promise<{ state: CodexTranscriptState; records: CodexRecord[] }> {
-	const result = await readCodexTranscript(source);
+export async function readStartState(
+	source: CodexSource,
+	readBytes?: CodexTranscriptReader,
+): Promise<{ state: CodexTranscriptState; records: CodexRecord[]; dependencies: string[]; lineageSources: CodexLineageSource[] }> {
+	const result = await readCodexTranscript(source, readBytes);
 	if (result.state.threadId !== source.threadId) throw new Error("Codex transcript belongs to another thread; no notesoup data was used.");
 	if (result.state.rootSessionId === "") throw new Error("Codex transcript has no root session attribution.");
 	return result;
@@ -99,4 +104,39 @@ export async function recheckStartState(source: CodexSource, expected: CodexTran
 	if (result.state.threadId !== expected.threadId || result.state.rootSessionId !== expected.rootSessionId || result.state.currentWindowId !== expected.currentWindowId) {
 		throw new Error("the native window changed while notesoup was preparing its boot; no stale snapshot was injected.");
 	}
+}
+
+const MAX_CACHED_THREADS = 64;
+
+/** Fingerprint-verified state reader for a persistent MCP process; re-validates lineage on every hit. */
+export function createStartStateReader(): (source: CodexSource) => Promise<CodexTranscriptState> {
+	const cache = new Map<string, { state: CodexTranscriptState; fingerprints: FileFingerprint[]; lineage: CodexLineageSource[] }>();
+	return async (source) => {
+		const key = `${source.threadId}\0${source.transcriptPath}`;
+		const hit = cache.get(key);
+		if (hit) {
+			const canonical = await realpath(source.transcriptPath).catch(() => undefined);
+			if (
+				canonical === hit.fingerprints[0]?.path
+				&& await filesUnchanged(hit.fingerprints)
+				&& (hit.lineage.length === 0 || await validateCodexLineageSources(hit.lineage))
+			) {
+				cache.delete(key);
+				cache.set(key, hit);
+				return hit.state;
+			}
+			cache.delete(key);
+		}
+		const tracked: FileFingerprint[] = [];
+		const readBytes = createCodexTranscriptReader();
+		const loaded = await readStartState(source, async (file, remaining) => {
+			tracked.push(await fileFingerprint(file));
+			return readBytes(file, remaining);
+		});
+		if (tracked.length === loaded.dependencies.length && await filesUnchanged(tracked)) {
+			if (cache.size >= MAX_CACHED_THREADS) cache.delete(cache.keys().next().value!);
+			cache.set(key, { state: loaded.state, fingerprints: tracked, lineage: loaded.lineageSources });
+		}
+		return loaded.state;
+	};
 }

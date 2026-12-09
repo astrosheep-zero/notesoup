@@ -7,9 +7,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { runHook } from "../plugins/codex/src/hooks.js";
 import { writeBinding } from "../plugins/codex/src/identity.js";
+import { createServer } from "../plugins/codex/src/mcp.js";
 import { isolateHistoryRoots, writePiTranscript } from "./helpers/history-corpus.js";
 import { MAPS_BLOCK, NOTES_PROTOCOL_OPEN_TAG } from "../src/boot/text.js";
 
@@ -480,4 +484,40 @@ test("missing native facts or plugin data produce an actionable warning, never a
 	await writeFile(f.transcript, "not json\n");
 	const broken = JSON.parse(await runHook("SessionStart", startPayload(f), env)) as { systemMessage?: string };
 	assert.match(broken.systemMessage ?? "", /no boot injected/);
+});
+
+test("Codex MCP caches validated transcript state by file fingerprint and invalidates immediately when the rollout changes", async (t) => {
+	const f = await fixture(t);
+	await writeFile(f.transcript, jsonl([
+		row("session_meta", sessionMeta(ROOT)),
+		row("response_item", message("user", "hello")),
+	]));
+	await bind(f.data, { threadId: ROOT, rootSessionId: ROOT, home: f.home, cwd: f.cwd, transcriptPath: f.transcript });
+	const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+	const server = createServer({ ...process.env, PLUGIN_DATA: f.data, NOTESOUP_HOME: f.home });
+	const client = new Client({ name: "codex-cache-test", version: "1.0.0" }, { capabilities: {} });
+	await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+	t.after(async () => { await Promise.all([client.close(), server.close()]); });
+
+	let transcriptReads = 0;
+	const originalReadFile = fs.readFile;
+	t.mock.method(fs, "readFile", async (...args: Parameters<typeof fs.readFile>) => {
+		if (typeof args[0] === "string" && args[0].endsWith(nativeName(ROOT))) transcriptReads++;
+		return originalReadFile(...args);
+	});
+	syncBuiltinESMExports();
+	t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+	const meta = metaFor(ROOT, ROOT);
+	assert.equal((await call(client, { name: "notes_write", arguments: { address: "cached.md", content: "v1" }, _meta: meta })).isError, undefined);
+	assert.equal(transcriptReads, 1, "first notes call parses the rollout once");
+	assert.equal((await call(client, { name: "notes_read", arguments: { address: "cached.md" }, _meta: meta })).isError, undefined);
+	assert.equal((await call(client, { name: "notes_list", arguments: {}, _meta: meta })).isError, undefined);
+	assert.equal(transcriptReads, 1, "subsequent notes calls reuse the fingerprint-verified transcript state");
+
+	// Appending a compaction changes file size/mtime; the cache must invalidate and refuse the stale binding.
+	appendFileSync(f.transcript, jsonl([row("compacted", compact(W1, W0, 1))]));
+	const stale = await call(client, { name: "notes_read", arguments: { address: "cached.md" }, _meta: meta });
+	assert.equal(errorCode(stale), "stale_native_state", "a changed transcript invalidates the cached state immediately");
+	assert.equal(transcriptReads, 2, "invalidated cache re-reads the rollout once");
 });

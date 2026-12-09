@@ -67,13 +67,13 @@ export class NotesoupCompactionEngine extends CompactionEngine {
 		// Effect diagnostics are a public capability; no Cordis hook-table inspection.
 		return this.lifecycle.fiber.getEffects().some((effect) => effect.label === 'ctx.on("system-prompt/assemble")');
 	}
-	async compactIfNeeded(agent: CompactionAgentContext, trigger: CompactionTrigger, signal: AbortSignal): Promise<CompactionResult | null> {
+	async compactIfNeeded(agent: CompactionAgentContext, trigger: CompactionTrigger, signal: AbortSignal, options?: { betweenTurns?: boolean }): Promise<CompactionResult | null> {
 		signal.throwIfAborted();
 		const state = this.windows.get(agent.session);
 		// `pendingReset` is the model's own `empty_brain` call. A budget cutoff happens without one,
 		// and that difference is the reset's actual origin.
-		const modelRequested = state.pendingReset;
-		if (!modelRequested) {
+		const requested = state.pendingReset;
+		if (!requested) {
 			if (!this.config.auto) return null;
 			// Context overflow is deliberately left to the host. This adapter owns reserve resets.
 			if (trigger === "context-overflow") return null;
@@ -82,11 +82,14 @@ export class NotesoupCompactionEngine extends CompactionEngine {
 		}
 		const selected = range(agent.session);
 		if (!selected) return null;
-		return this.compactRegion(selected.start, selected.end, agent, signal, modelRequested ? "normal" : "forced");
+		return this.compactRegion(selected.start, selected.end, agent, signal, requested ? "normal" : "forced", {
+			betweenTurns: !requested && options?.betweenTurns === true,
+			lastWord: requested?.lastWord,
+		});
 	}
-	async compactRegion(start: SessionSeq, end: SessionSeq, agent: CompactionAgentContext, signal?: AbortSignal, origin: ResetOrigin = "forced"): Promise<CompactionResult> {
+	async compactRegion(start: SessionSeq, end: SessionSeq, agent: CompactionAgentContext, signal?: AbortSignal, origin: ResetOrigin = "forced", options?: { betweenTurns?: boolean; lastWord?: string }): Promise<CompactionResult> {
 		if (entryState(agent.session).turn === null) throw new ManualCompactionError("busy", "notesoup: compactRegion needs an open turn; use compactNow while idle.");
-		return this.transaction(start, end, agent, signal, origin);
+		return this.transaction(start, end, agent, signal, origin, undefined, false, options);
 	}
 	compactNow(agent: ManualCompactAgentContext, signal: AbortSignal, sourceCommandId?: CommandId): Promise<CompactionResult | null> {
 		signal.throwIfAborted();
@@ -97,13 +100,13 @@ export class NotesoupCompactionEngine extends CompactionEngine {
 				if (entryState(agent.session).turn !== null) throw new ManualCompactionError("busy", "notesoup: an open turn remains; wait for the agent to stop, then retry.");
 				const selected = range(agent.session);
 				if (!selected) return null;
-				return this.transaction(selected.start, selected.end, agent, combined, "forced", sourceCommandId, true);
+				return this.transaction(selected.start, selected.end, agent, combined, "forced", sourceCommandId, true, { betweenTurns: true });
 			});
 		} catch (error) { throw new ManualCompactionError("busy", "notesoup: wait for the agent to become idle, then retry compactNow.", { cause: error }); }
 	}
 
 	/** No model call, no shrink requirement: even a one-message window can be cleared. */
-	private async transaction(start: SessionSeq, end: SessionSeq, agent: CompactionAgentContext, signal: AbortSignal | undefined, origin: ResetOrigin, sourceCommandId?: CommandId, flush = false): Promise<CompactionResult> {
+	private async transaction(start: SessionSeq, end: SessionSeq, agent: CompactionAgentContext, signal: AbortSignal | undefined, origin: ResetOrigin, sourceCommandId?: CommandId, flush = false, options?: { betweenTurns?: boolean; lastWord?: string }): Promise<CompactionResult> {
 		const session = agent.session;
 		signal?.throwIfAborted();
 		const selected = range(session);
@@ -131,15 +134,15 @@ export class NotesoupCompactionEngine extends CompactionEngine {
 			signal?.throwIfAborted();
 			if (session.surface.contentGeneration !== generation || session.surface.nodes.length !== shadowedSeqs.length + 1) throw new ManualCompactionError("changed", "notesoup: the surface changed while opening the next page; retry after current work finishes.");
 			// Mint BEFORE writing the checkpoint. A rejected append restores the previous page.
-			// One draw per reset artifact: the checkpoint text and the steered copy share it.
-			const continuation = selectContinuation(origin);
+			// One draw per reset artifact: the checkpoint text and any steered copy share it.
+			const continuation = selectContinuation(origin, { betweenTurns: options?.betweenTurns === true });
 			state.snapshot = next;
 			state.continuation = continuation;
-			const summary: ContentBlock[] = [{ type: "text", text: checkpointText(next, continuation) }];
+			const summary: ContentBlock[] = [{ type: "text", text: checkpointText(next, continuation, options?.lastWord) }];
 			const summarized = session.append("compaction/summary", { compactionId, ...(sourceCommandId === undefined ? {} : { sourceCommandId }), summary, shadowedRange: { start, end }, shadowedSeqs, shadowedTokenCount, provider: "notesoup", model: "notes" });
 			session.append("user/message", createUserMessage({ content: summary, source: compactCheckpointSource(compactionId, sourceCommandId) }), { surfaceOp: { op: "replace", startSeq: start, endSeq: end }, sourceEventSeqs: [opened.seq, summarized.seq, ...shadowedSeqs] });
 			landed = true;
-			state.pendingReset = false;
+			state.pendingReset = undefined;
 			state.warned = false;
 			closing = true;
 			const ended = session.append("compaction/end", lifecycle);

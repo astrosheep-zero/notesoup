@@ -150,7 +150,8 @@ test("readonly is a soft lock: all mutations require explicit unlock, reads stil
 		await assert.rejects(change, refused("readonly"));
 		assert.equal(readFileSync(file("locked.md"), "utf8"), before);
 	}
-	assert.equal((await notes.read("locked"))!.meta.accessCount, 1, "soft lock does not prohibit access stamps");
+	assert.equal((await notes.read("locked"))!.body, "body", "soft lock does not prohibit reads");
+	assert.equal(readFileSync(file("locked.md"), "utf8"), before, "reading a note leaves disk bytes untouched");
 	await notes.update("locked", undefined, { readonly: false });
 	await notes.update("locked", [{ oldText: "body", newText: "edit" }], { readonly: true });
 	await notes.update("locked", [{ oldText: "edit", newText: "unlocked and moved" }], { readonly: false, renameTo: "moved", crumpled: true });

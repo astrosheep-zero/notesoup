@@ -7,7 +7,7 @@ import { historyList, historySearch, historyRead } from "../../../src/tools/hist
 import { CodexIdentityError, notesIdentityFor, mcpPluginDataRoot, readBinding, rootSessionIdOf, safeThreadId, turnModel, type ThreadBinding } from "./identity.js";
 import { readCodexHistory } from "../../../src/history/codex.js";
 import { localHistoryCorpus } from "../../../src/history/local.js";
-import { readStartState } from "./state.js";
+import { createStartStateReader } from "./state.js";
 import { notesToolContext } from "../../../src/tools/notes-context.js";
 
 type NativeFacts = { threadId: string; rootSessionId: string; currentWindowId?: string; currentWindowNumber?: number };
@@ -57,10 +57,9 @@ function sameBinding(left: ThreadBinding, right: ThreadBinding): boolean {
 		&& left.agentType === right.agentType;
 }
 
-async function readNative(binding: ThreadBinding, rootSessionId: string, history: boolean, meta: Record<string, unknown>, env: NodeJS.ProcessEnv): Promise<Awaited<ReturnType<typeof readCodexHistory>> | NativeFacts> {
+async function readNative(binding: ThreadBinding, rootSessionId: string, read: () => Promise<Awaited<ReturnType<typeof readCodexHistory>> | NativeFacts>, meta: Record<string, unknown>, env: NodeJS.ProcessEnv): Promise<Awaited<ReturnType<typeof readCodexHistory>> | NativeFacts> {
 	if (binding.transcriptPath === "") throw new CodexIdentityError("missing_transcript", "This thread's hook binding has no native transcript path; notes and history are unavailable until Codex materializes a transcript and the hook rebinds it.");
-	const source = { transcriptPath: binding.transcriptPath, threadId: binding.threadId };
-	const native = history ? await readCodexHistory(source) : (await readStartState(source)).state;
+	const native = await read();
 	verifyNativeFacts(binding, rootSessionId, native);
 	// Native reads are asynchronous: a hook may have rebound this thread while we were
 	// reading. Compare again before trusting either the cached binding or a mutation.
@@ -75,16 +74,18 @@ async function readNative(binding: ThreadBinding, rootSessionId: string, history
 }
 
 function toolSet(env: NodeJS.ProcessEnv) {
+	const readState = createStartStateReader();
+	const sourceOf = (binding: ThreadBinding) => ({ transcriptPath: binding.transcriptPath, threadId: binding.threadId });
 	const notes = async (meta: Meta) => {
 		const { binding, rootSessionId, model } = await identityFor(meta, env);
-		await readNative(binding, rootSessionId, false, meta, env);
+		await readNative(binding, rootSessionId, () => readState(sourceOf(binding)), meta, env);
 		return notesToolContext(notesIdentityFor(binding, model), binding.cwd);
 	};
 	const history = async (meta: Meta, params: Record<string, unknown>): Promise<HistoryContext> => {
 		const { binding, rootSessionId } = await identityFor(meta, env);
-		const current = async () => (await readNative(binding, rootSessionId, true, meta, env) as Awaited<ReturnType<typeof readCodexHistory>>).projection;
+		const current = async () => (await readNative(binding, rootSessionId, () => readCodexHistory(sourceOf(binding)), meta, env) as Awaited<ReturnType<typeof readCodexHistory>>).projection;
 		if (params.session === undefined) return current();
-		await readNative(binding, rootSessionId, false, meta, env);
+		await readNative(binding, rootSessionId, () => readState(sourceOf(binding)), meta, env);
 		return { current, corpus: localHistoryCorpus({ env, current: { harness: "codex", id: binding.threadId, load: async () => ({ projection: await current() }) } }) };
 	};
 	return { name: "notesoup", ...createNoteTools(notes, [bindOperation(historyList, history), bindOperation(historySearch, history), bindOperation(historyRead, history)], "codex_error") };

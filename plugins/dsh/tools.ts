@@ -9,7 +9,7 @@ import { historyList, historySearch, historyRead } from "../../src/tools/history
 import { success } from "../../src/result.js";
 import type { Operation } from "../../src/tools/result.js";
 import { historyContext } from "./history.js";
-import { notesCwd, notesIdentity } from "./window.js";
+import { notesCwd, notesIdentity, type PendingReset } from "./window.js";
 import { notesToolContext } from "../../src/tools/notes-context.js";
 import { measureBudget } from "./budget.js";
 import { preflight, type NotesoupCompactionEngine } from "./engine.js";
@@ -59,19 +59,27 @@ function register<P extends TSchema, D, R extends readonly unknown[]>(ctx: Conte
 }
 
 export function registerTools(ctx: Context, engine: NotesoupCompactionEngine): void {
-	const nestedResets = new WeakMap<Agent, Set<string>>();
+	const nestedResets = new WeakMap<Agent, Map<string, PendingReset>>();
 	ctx.on("tools/result", (exec, result) => {
 		if (!exec.agent) return;
 		const state = engine.windows.get(exec.agent.session);
-		if (exec.name === "empty_brain" && !result.isError && (result.value as { window_id?: string }).window_id === state.snapshot.windowId) {
-			if (!exec.parent) state.pendingReset = true;
-			else {
-				const roots = nestedResets.get(exec.agent) ?? new Set<string>();
-				roots.add(exec.rootCallId);
-				nestedResets.set(exec.agent, roots);
+		if (exec.name === "empty_brain" && !result.isError) {
+			const value = result.value as { window_id?: string; last_word?: string; terminate?: boolean };
+			if (value.window_id === state.snapshot.windowId) {
+				const pending: PendingReset = { ...(value.last_word ? { lastWord: value.last_word } : {}), terminate: value.terminate === true };
+				if (!exec.parent) state.pendingReset ??= pending;
+				else {
+					const roots = nestedResets.get(exec.agent) ?? new Map<string, PendingReset>();
+					if (!roots.has(exec.rootCallId)) roots.set(exec.rootCallId, pending);
+					nestedResets.set(exec.agent, roots);
+				}
 			}
 		}
-		if (!exec.parent && nestedResets.get(exec.agent)?.delete(exec.rootCallId) && !result.isError) state.pendingReset = true;
+		const nested = !exec.parent ? nestedResets.get(exec.agent)?.get(exec.rootCallId) : undefined;
+		if (nested) {
+			nestedResets.get(exec.agent)?.delete(exec.rootCallId);
+			if (!result.isError) state.pendingReset ??= nested;
+		}
 	});
 	const toolContext = (agent: Agent) => notesToolContext(notesIdentity(agent, engine.config), notesCwd(agent));
 	register(ctx, notesWrite, (agent) => [toolContext(agent)] as const);
@@ -83,14 +91,34 @@ export function registerTools(ctx: Context, engine: NotesoupCompactionEngine): v
 	register(ctx, historyRead, (agent) => [historyContext(ctx, agent.session.id)] as const);
 	ctx.tools.register(defineTool({
 		name: "empty_brain",
-		description: "Open a fresh context window after this tool batch. Write recovery notes first; notes and raw history survive.",
-		parameters: {},
-		output: { schema: { type: "object", properties: { window_id: { type: "string", required: true }, reset_requested: { type: "boolean", required: true } }, additionalProperties: false }, render: (_args, value) => [{ type: "text", text: `notesoup: reset requested for ${value.window_id}; finish this tool batch, then recover from your notes.` }] },
-		async execute(_args, exec) {
+		description: "Clear your in-context memory and start a fresh context window after this tool batch. Your session, notes, and history survive. Pass `last_word` to stick a tiny note on your forehead for after the wipe.",
+		parameters: {
+			last_word: { type: "string", description: "A tiny sticky note (at most 300 characters), slapped on your forehead after the wipe." },
+			terminate: { type: "boolean", description: "Stop after the wipe." },
+		},
+		output: {
+			schema: {
+				type: "object",
+				properties: {
+					window_id: { type: "string", required: true },
+					reset_requested: { type: "boolean", required: true },
+					last_word: { type: "string" },
+					terminate: { type: "boolean", required: true },
+				},
+				additionalProperties: false,
+			},
+			render: (_args, value) => [{ type: "text", text: `notesoup: reset requested for ${value.window_id}; finish this tool batch, then recover from your notes.` }],
+		},
+		async execute(args, exec) {
 			const agent = requireAgent(exec);
 			preflight(ctx);
+			const lastWord = typeof args.last_word === "string" ? args.last_word.trim() || undefined : undefined;
+			const length = lastWord ? Array.from(lastWord).length : 0;
+			if (length > 500) throw new HarnessError(`last_word is ${length} characters; the sticky note holds 500. Shorten it and call again.`, "INVALID_PARAMS");
+			const terminate = args.terminate === true;
+			if (terminate) exec.concludeTurn();
 			const state = engine.windows.get(agent.session);
-			return { window_id: state.snapshot.windowId, reset_requested: true };
+			return { window_id: state.snapshot.windowId, reset_requested: true, ...(lastWord ? { last_word: lastWord } : {}), terminate };
 		},
 	}));
 	ctx.tools.register(defineTool({

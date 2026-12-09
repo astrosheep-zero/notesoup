@@ -4,8 +4,6 @@ import { dirname } from "node:path";
 
 const projections = [
 	["skills/notesoup-guide/SKILL.md", "plugins/claude/skills/notesoup-guide/SKILL.md"],
-	["skills/dream/SKILL.md", "plugins/claude/skills/dream/SKILL.md"],
-	["playbook.md", "plugins/claude/playbook.md"],
 ];
 for (const [source, projection] of projections) {
 	mkdirSync(dirname(projection), { recursive: true });
