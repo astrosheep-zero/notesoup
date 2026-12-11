@@ -1,6 +1,6 @@
 {
   "name": "notesoup",
-  "version": "0.67.0",
+  "version": "0.68.0",
   "description": "Session and durable notes with native conversation boot",
   "repository": "https://github.com/astrosheep-zero/notesoup"
 }
