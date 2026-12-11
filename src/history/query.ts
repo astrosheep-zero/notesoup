@@ -1,6 +1,6 @@
 /** Stable-anchor paging, folding and literal matching. The operation supplies the full-response budget check. */
 import { success, type Outcome } from "../result.js";
-import { compileSearchQueries, earliestMatchOffsetChars, prefixFit } from "../text-match.js";
+import { codePointCount, compileSearchQueries, earliestMatchOffsetChars, prefixFit } from "../text-match.js";
 import { eventDocument, eventTimestampMs, filteredItems, matchesFilter, visibleItem, MAX_FOLD_TOOL_NAMES, MAX_FOLD_TOOL_NAME_CHARS, type HistoryEvent, type HistoryFilter, type HistoryFoldedRow, type HistoryPageItem, type HistoryProjection, type HistoryRole } from "./history.js";
 
 type Candidate = { event: HistoryEvent; session?: string; matchOffset?: number; preview?: HistoryPageItem; before?: HistoryFoldedRow; neighbors?: { events: HistoryEvent[]; index: number } };
@@ -37,7 +37,7 @@ function foldedRun(events: HistoryEvent[]): HistoryFoldedRow | undefined {
 		const name = event.execution?.name ?? "unknown";
 		counts.set(name, (counts.get(name) ?? 0) + 1);
 	}
-	const entries = [...counts].filter(([name]) => name.length <= MAX_FOLD_TOOL_NAME_CHARS).slice(0, MAX_FOLD_TOOL_NAMES);
+	const entries = [...counts].filter(([name]) => codePointCount(name) <= MAX_FOLD_TOOL_NAME_CHARS).slice(0, MAX_FOLD_TOOL_NAMES);
 	// fromEntries preserves __proto__ as an ordinary key without mutating the prototype.
 	const tools = Object.fromEntries(entries);
 	return { first_seq: events[0]!.seq, last_seq: events.at(-1)!.seq, count: events.length, tools };

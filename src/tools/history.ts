@@ -5,7 +5,7 @@ import { failure, success, type Outcome } from "../result.js";
 import { fitsText, readTextWindow, renderOutcome, renderTextWindow, TextWindowRequestSchema, type TextWindow, type Operation } from "./result.js";
 import { historyRoles, parseIsoTimestamp, searchQuery } from "./schema.js";
 import { localIso } from "../notes/frontmatter.js";
-import { InvalidQueryError, searchQueries } from "../text-match.js";
+import { codePointCount, InvalidQueryError, searchQueries } from "../text-match.js";
 import { CorpusCollector, selectPage, type HistoryPage, type HistoryPageResult, type HistorySelection } from "../history/query.js";
 import { currentHistory, loadHistoryRepresentative, loadHistorySession, loadHistorySummary, matchesSession, parseSessionSelector, resolveSession, resolveSummaryForSelection, sessionIdentity, type HistoryContext, type HistorySession, type SessionSelector } from "../history/corpus.js";
 import { allItems, eventDocument, nestedCallSummary, toolSummary, type HistoryRole, type NestedCallSummary, type ToolSummary, type HistoryEvent, type HistoryFoldedRow, type HistoryPageItem, type HistoryProjection } from "../history/history.js";
@@ -349,7 +349,7 @@ export const historyRead: Operation<typeof historyReadParameters, HistoryReadDat
 			return failure("unknown_seq", `Seq ${params.seq} holds nothing to read.`);
 		}
 		const document = eventDocument(item);
-		const totalChars = Array.from(document).length;
+		const totalChars = codePointCount(document);
 		if (typeof params.offset_chars === "number" && params.offset_chars > totalChars) {
 			return failure("invalid_offset", `This event ends at char ${totalChars}; offset_chars ${params.offset_chars} is past the last word.`);
 		}

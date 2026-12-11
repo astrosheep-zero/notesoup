@@ -3,12 +3,12 @@ import { assertAddress } from "../notes/address.js";
 import { noteFileName } from "../notes/paths.js";
 import { effectiveNotePolicy, noteDescriptionWarnings, noteWarnings, renderWarnings } from "../notes/policy.js";
 import { Type, type Static } from "typebox";
-import { localIso } from "../notes/frontmatter.js";
+import { localIso, stripLeadingFrontmatter } from "../notes/frontmatter.js";
 import { isFilesystemError } from "../notes/fs-error.js";
 import { compareNoteRows, createNotesStore, NoteError, noteIdentity, type NoteChange, type NotePolicy, type NoteMeta, type NoteQueryStatus, type NoteRow, type NoteSearchRow } from "../notes/index.js";
 import { TOOL_OUTPUT_LIMIT } from "./output.js";
 import { failure, success, type Outcome } from "../result.js";
-import { InvalidQueryError, prefixFit, searchQueries } from "../text-match.js";
+import { codePointCount, InvalidQueryError, prefixFit, searchQueries } from "../text-match.js";
 import { fitsResult, fitsText, resultSchema, readTextWindow, renderOutcome, renderTextWindow, structuredBytes, TextWindowRequestSchema, TextWindowSchema } from "./result.js";
 import { parseIsoTimestamp, searchQuery, stringEnum } from "./schema.js";
 import { notesIdentityForCall, type NotesToolContext } from "./notes-context.js";
@@ -19,7 +19,7 @@ const ORIGIN = Type.Optional(stringEnum(ORIGIN_VALUES, {
 }));
 const DESCRIPTION_PARAMETER = Type.Optional(Type.String({ description: "One-line summary for the boot index (empty string clears it)." }));
 const POLICY_PARAMETERS = {
-	pinned: Type.Optional(Type.Boolean({ description: "Inject at wake-up (truncated to byte budget if oversized)." })),
+	pinned: Type.Optional(Type.Boolean({ description: "Inject at wake-up (truncated to budget if oversized)." })),
 	readonly: Type.Optional(Type.Boolean({ description: "Soft lock against edits, moves, and deletion." })),
 };
 const PolicySchema = {
@@ -155,7 +155,7 @@ export const NoteIdentitySchema = {
 };
 
 type NoteReceipt = ReturnType<typeof noteIdentity> & NotePolicy & { warnings: string[] };
-export type NotesWriteData = NoteReceipt & { outcome: "created" | "overwrote" | "uncrumpled" };
+export type NotesWriteData = NoteReceipt & { outcome: "created" | "overwrote" | "uncrumpled"; chars?: number };
 export type NotesUpdateData = NoteReceipt & { change_kind: NoteChange["kind"] | "moved"; rename_from?: string };
 
 export const NotesReadDataSchema = Type.Object({
@@ -221,7 +221,7 @@ export const notesWrite = {
 		try {
 			const identity = notesIdentityForCall(context, params.cwd);
 			const { outcome, meta, warnings } = await createNotesStore(identity).write(params.address, params.content, { origin: params.origin, description: params.description, pinned: params.pinned, readonly: params.readonly });
-			return success({ ...noteIdentity(identity, params.address), outcome, ...policyAt(meta, params.address), warnings });
+			return success({ ...noteIdentity(identity, params.address), outcome, chars: codePointCount(stripLeadingFrontmatter(params.content)), ...policyAt(meta, params.address), warnings });
 		} catch (error) { return failureOf(error); }
 	},
 	render: (result: Outcome<NotesWriteData>): string => renderOutcome(result, renderWriteData),
@@ -288,7 +288,7 @@ export const notesRead = {
 			const note = await createNotesStore(identity).read(params.address);
 			const resolved = noteIdentity(identity, params.address);
 			if (!note) return failure("not_found", `No note at ${resolved.address}.`);
-			const totalChars = Array.from(note.body).length;
+			const totalChars = codePointCount(note.body);
 			if (params.offset_chars !== undefined && params.offset_chars > totalChars) return failure("invalid_offset", `This note ends at char ${totalChars}; offset_chars ${params.offset_chars} is past the last word.`);
 			const metadata = noteMetadata(note.meta, resolved.address);
 			const warnings = noteWarnings(note.body, metadata, metadata.description);

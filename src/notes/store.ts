@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { earliestMatchOffsetChars } from "../text-match.js";
+import { codePointCount, earliestMatchOffsetChars } from "../text-match.js";
 import { withSqliteLock } from "../sqlite-lock.js";
 import { assertAddress, assertGlobPattern, addressFor, canonicalAddressFor, globToRegExp, NAMESPACE_HEADS } from "./address.js";
 import { isFilesystemError } from "./fs-error.js";
@@ -575,7 +575,7 @@ export function createNotesStore(input: NotesIdentity): NotesStore {
 				if (offset >= 0) {
 					matches.push({ line: index + 1, text: line, offsetChars: baseChars + offset });
 				}
-				baseChars += Array.from(line).length + 1;
+				baseChars += codePointCount(line) + 1;
 			}
 			if (matches.length > 0) rows.push({ address, path, scope, meta, warnings, matches });
 		}

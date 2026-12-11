@@ -4,6 +4,7 @@ import { Container, Text, TruncatedText, truncateToWidth, visibleWidth, type Com
 import type { Static } from "typebox";
 import type { WireError, WireResult } from "../../../src/tools/result.js";
 import type { NotePolicy } from "../../../src/notes/index.js";
+import { codePointCount } from "../../../src/text-match.js";
 import {
 	notesListParameters,
 	notesReadParameters,
@@ -211,7 +212,8 @@ export const notesWriteRenderers = {
 		if (!data) return receiptFallback(result, options.expanded, theme);
 		const content = typeof context.args?.content === "string" ? context.args.content : "";
 		const qualifier = data.outcome === "created" ? "" : theme.fg("dim", ` · ${data.outcome}`);
-		let head = `wrote ${addressText(theme, data.address)}${qualifier}${theme.fg("dim", ` · ${Array.from(content).length} chars`)}`;
+		const chars = data.chars ?? codePointCount(content);
+		let head = `wrote ${addressText(theme, data.address)}${qualifier}${theme.fg("dim", ` · ${chars} chars`)}`;
 		const peek = firstNonEmptyLine(content);
 		if (peek !== undefined) head += theme.fg("dim", ` — ${peek}`);
 		return noteResult(head, data.address, data, data.warnings, options.expanded, options.expanded ? boundedLines(content, theme) : undefined, theme);

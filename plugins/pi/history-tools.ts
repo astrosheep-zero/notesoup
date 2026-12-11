@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { historyList, historySearch, historyRead } from "../../src/tools/history.js";
 import { historyFromSession } from "./history.js";
 import { localHistoryCorpus } from "../../src/history/local.js";
+import { codePointCount, sliceCodePoints } from "../../src/text-match.js";
 import { wireResult } from "../../src/tools/result.js";
 import type { SessionReader } from "./session-reader.js";
 import { HISTORY_NAMESPACE, registerOperation } from "./tool-result.js";
@@ -15,7 +16,7 @@ function historyContext(ctx: SessionReader) {
 function peekLine(text: string): string | undefined {
 	const line = text.split("\n").find((l) => l.trim() !== "")?.trim();
 	if (!line) return undefined;
-	return line.length <= 120 ? line : `${line.slice(0, 119)}…`;
+	return codePointCount(line) <= 120 ? line : `${sliceCodePoints(line, 0, 119).text}…`;
 }
 
 /** Register the deferred history operations with compact TUI summaries that survive session replay. */

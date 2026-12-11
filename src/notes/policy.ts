@@ -1,7 +1,9 @@
 import { NoteError } from "./errors.js";
+import { codePointCount, sliceCodePoints } from "../text-match.js";
 
 export type NotePolicyFields = { pinned?: boolean; budget?: number; readonly?: boolean };
 export type NotePolicy = Required<NotePolicyFields>;
+/** Per-note body budgets in Unicode code points (chars). */
 export const DEFAULT_NOTE_BUDGET = 8192;
 export const DEFAULT_CHEATSHEET_BUDGET = 4096;
 export const MAX_PINNED_NOTES = 5;
@@ -11,6 +13,10 @@ export const WARNING_CLOSE_TAG = "</notesoup:warning>";
 export const MAX_DESCRIPTION_CHARS = 160;
 /** Defaults and ordering live here; no other layer assigns behavior by page name. */
 const DEFAULT_PINNED_PAGES = ["CHEATSHEET.md"] as const;
+
+export function isDefaultPinnedPath(path: string): boolean {
+	return DEFAULT_PINNED_PAGES.some(page => page === path);
+}
 
 export function validateNotePolicy(fields: NotePolicyFields): void {
 	for (const key of ["pinned", "readonly"] as const) {
@@ -37,18 +43,11 @@ export function pinnedPageOrder(path: string): number {
 	return index === -1 ? DEFAULT_PINNED_PAGES.length : index;
 }
 
-export function truncateToUtf8Bytes(text: string, maxBytes: number): { text: string; shownChars: number; totalChars: number; truncated: boolean } {
-	if (Buffer.byteLength(text, "utf8") <= maxBytes) return { text, shownChars: 0, totalChars: 0, truncated: false };
-	const chars = Array.from(text);
-	let bytes = 0;
-	let shown = 0;
-	for (const char of chars) {
-		const size = Buffer.byteLength(char, "utf8");
-		if (bytes + size > maxBytes) break;
-		bytes += size;
-		shown++;
-	}
-	return { text: chars.slice(0, shown).join(""), shownChars: shown, totalChars: chars.length, truncated: true };
+export function truncateToChars(text: string, maxChars: number): { text: string; shownChars: number; totalChars: number; truncated: boolean } {
+	const totalChars = codePointCount(text);
+	if (totalChars <= maxChars) return { text, shownChars: totalChars, totalChars, truncated: false };
+	const shownChars = Math.max(0, maxChars);
+	return { text: sliceCodePoints(text, 0, shownChars).text, shownChars, totalChars, truncated: true };
 }
 
 export function renderWarnings(warnings: readonly string[]): string {
@@ -58,15 +57,15 @@ export function renderWarnings(warnings: readonly string[]): string {
 }
 
 export function noteBudgetWarnings(body: string, policy: NotePolicy): string[] {
-	const bytes = Buffer.byteLength(body, "utf8");
-	if (bytes <= policy.budget) return [];
+	const chars = codePointCount(body);
+	if (chars <= policy.budget) return [];
 	const action = policy.pinned ? "boot truncates it to budget — trim, split, or unpin." : "trim or split it.";
-	return [`note body is ${bytes} bytes (budget ${policy.budget}); ${action}`];
+	return [`note body is ${chars} chars (budget ${policy.budget}); ${action}`];
 }
 
 export function noteDescriptionWarnings(description?: string): string[] {
 	if (description === undefined) return [];
-	const count = Array.from(description).length;
+	const count = codePointCount(description);
 	return count > MAX_DESCRIPTION_CHARS
 		? [`description is ${count} chars (max ${MAX_DESCRIPTION_CHARS}); boot index truncates it.`]
 		: [];

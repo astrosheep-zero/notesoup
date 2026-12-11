@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { notesOpTransformer } from "../client/notes-op-transformer.ts";
-import { OUTPUT_DISPLAY_MAX_CHARS, notesOpSchema } from "../shared/notes-op.ts";
+import { OUTPUT_DISPLAY_MAX_CHARS, addedBodyLine, collapsedPeek, notesOpSchema } from "../shared/notes-op.ts";
 import { claudeReadCompleted, claudeReadFailed, claudeUpdateCompleted, claudeWriteCompleted } from "./fixtures/claude-tool-calls.ts";
 
 function toolCall(overrides: Record<string, unknown>) {
@@ -158,4 +158,14 @@ test("a crumple call is marked from the input alone", () => {
   assert.equal(data.crumpled, true);
   assert.equal(transform({ name: "notes_update", detail: { type: "unknown", input: { address: "@self/a.md", crumpled: false }, output: { content: [{ type: "text", text: "updated @self/a.md" }] } } })!
     .items[0]!.data.crumpled, undefined);
+});
+
+test("collapsed previews skip frontmatter diff noise and preview read bodies", () => {
+  assert.equal(addedBodyLine("-1 pinned: false\n+1 pinned: true\n-2 updated: 2026-01-01\n+2 updated: 2026-01-02"), undefined);
+  assert.equal(addedBodyLine(" 1 ---\n-2 updated: old\n+2 updated: new\n 3 ---\n-4 old\n+4 fresh sentence"), "fresh sentence");
+  assert.equal(addedBodyLine(" 3 created: old\n-4 updated: old\n+4 updated: new\n 5 ---\n    ...\n-20 old\n+20 body after hunk"), "body after hunk");
+  assert.equal(addedBodyLine("- old\n+ claude edit"), "claude edit");
+  assert.deepEqual(collapsedPeek({ op: "read", address: "a.md", status: "completed", text: "\nfirst read line\nsecond" }), { text: "first read line", isAdded: false });
+  assert.deepEqual(collapsedPeek({ op: "update", address: "a.md", status: "completed", diff: "-1 old\n+1 new line" }), { text: "new line", isAdded: true });
+  assert.equal(collapsedPeek({ op: "update", address: "a.md", status: "completed", diff: "-1 pinned: false\n+1 pinned: true" }), undefined);
 });

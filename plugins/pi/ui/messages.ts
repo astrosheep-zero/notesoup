@@ -19,11 +19,6 @@ function extractContent(content: PiCustomMessage["content"]): { text: string; im
 	return { text: parts.join("\n"), images };
 }
 
-function formatBytes(bytes: number): string {
-	if (bytes >= 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, "")} KB`;
-	return `${bytes} B`;
-}
-
 function asBootSummary(value: unknown): BootNotesSummary | undefined {
 	if (value === null || typeof value !== "object") return undefined;
 	const obj = value as Partial<BootNotesSummary>;
@@ -34,12 +29,14 @@ function asBootSummary(value: unknown): BootNotesSummary | undefined {
 }
 
 export function renderBootSummary(summary: BootNotesSummary, options: Pick<EntryRenderOptions, "expanded">, theme: Theme): Component {
+	const explicitPins = summary.pinned.filter((note) => !note.default);
+	const truncatedDefaults = summary.pinned.filter((note) => note.default && note.truncated);
 	const truncatedCount = summary.pinned.filter((note) => note.truncated).length;
 	if (!options.expanded) {
 		const sep = theme.fg("dim", " · ");
 		const parts: string[] = [];
-		if (summary.pinned.length > 0) {
-			const addresses = summary.pinned.map((note) => theme.fg("accent", note.address)).join(theme.fg("dim", ", "));
+		if (explicitPins.length > 0) {
+			const addresses = explicitPins.map((note) => theme.fg("accent", note.address)).join(theme.fg("dim", ", "));
 			parts.push(`${theme.fg("dim", "🥣 pinned · ")}${addresses}`);
 		} else {
 			parts.push(theme.fg("dim", "🥣 pinned · none"));
@@ -50,13 +47,18 @@ export function renderBootSummary(summary: BootNotesSummary, options: Pick<Entry
 		return new TruncatedText(parts.join(sep), 1, 0);
 	}
 	const container = new Container();
-	const pinLabel = summary.pinned.length === 0 ? "no pinned notes" : `${summary.pinned.length} pinned`;
+	const pinLabel = explicitPins.length === 0 ? "no pinned notes" : `${explicitPins.length} pinned`;
 	container.addChild(new Text(theme.fg("dim", `🥣 boot · ${pinLabel} · ${summary.indexed} indexed`), 1, 0));
-	for (const note of summary.pinned) {
-		let line = `${theme.fg("dim", "  - ")}${theme.fg("accent", note.address)}${theme.fg("dim", ` · ${formatBytes(note.bytes)}`)}`;
+	for (const note of explicitPins) {
+		const size = typeof note.chars === "number" ? theme.fg("dim", ` · ${note.chars} chars`) : "";
+		let line = `${theme.fg("dim", "  - ")}${theme.fg("accent", note.address)}${size}`;
 		if (note.truncated) line += theme.fg("warning", " · truncated");
 		if (note.summary) line += theme.fg("dim", ` — ${note.summary}`);
 		container.addChild(new Text(line, 1, 0));
+	}
+	for (const note of truncatedDefaults) {
+		const size = typeof note.chars === "number" ? ` (${note.chars} chars)` : "";
+		container.addChild(new Text(theme.fg("warning", `  truncated default pin: ${note.address}${size}`), 1, 0));
 	}
 	if (summary.omittedPinned.length > 0) {
 		container.addChild(new Text(theme.fg("warning", `  omitted pins (cap): ${summary.omittedPinned.join(", ")}`), 1, 0));

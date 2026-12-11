@@ -76,7 +76,7 @@ test("default budgets distinguish root CHEATSHEET from ordinary notes, independe
 	assert.equal(data(await notesRead.execute({ address: "ordinary" }, context)).metadata.budget, 1234);
 });
 
-test("tools reject budget overrides, enforce UTF-8 byte warnings, and wrap warnings in <notesoup:warning>", async t => {
+test("tools reject budget overrides, enforce char warnings, and wrap warnings in <notesoup:warning>", async t => {
 	const { context, notes, file } = fixture(t);
 	for (const tool of [notesWrite, notesUpdate]) {
 		const required = tool === notesWrite ? { address: "x", content: "body" } : { address: "x" };
@@ -85,39 +85,39 @@ test("tools reject budget overrides, enforce UTF-8 byte warnings, and wrap warni
 			assert.equal(Check(tool.parameters, { ...required, ...invalid }), false);
 		}
 	}
-	// Frontmatter / store budget override still works: 2 astral chars = 8 UTF-8 bytes.
-	await notes.write("custom", "😀".repeat(2), { budget: 8, pinned: true, readonly: true });
+	// Frontmatter / store budget override counts Unicode code points: 2 astral chars (8 UTF-8 bytes) fit budget 2.
+	await notes.write("custom", "😀".repeat(2), { budget: 2, pinned: true, readonly: true });
 	const written = await notesWrite.execute({ address: "custom", content: "😀".repeat(2), pinned: true, readonly: false }, context);
 	assert.equal("outputSchema" in notesWrite, false);
-	assert.deepEqual(data(written).warnings, [], "8 UTF-8 bytes fit within budget 8");
-	assert.equal(data(written).budget, 8);
-	assert.match(notesWrite.render(written), /^overwrote custom\.md \| pinned \| budget 8$/);
+	assert.deepEqual(data(written).warnings, [], "2 astral chars fit within budget 2");
+	assert.equal(data(written).budget, 2);
+	assert.match(notesWrite.render(written), /^overwrote custom\.md \| pinned \| budget 2$/);
 	const updated = await notesUpdate.execute({ address: "custom", edits: [{ oldText: "😀".repeat(2), newText: "😀".repeat(3) }] }, context);
 	assert.equal("outputSchema" in notesUpdate, false);
 	assert.equal(data(updated).warnings.length, 1);
-	assert.match(notesUpdate.render(updated), /<notesoup:warning>note body is 12 bytes \(budget 8\); boot truncates it to budget — trim, split, or unpin\.<\/notesoup:warning>/);
+	assert.match(notesUpdate.render(updated), /<notesoup:warning>note body is 3 chars \(budget 2\); boot truncates it to budget — trim, split, or unpin\.<\/notesoup:warning>/);
 	assert.equal((await notes.read("custom"))!.body, "😀".repeat(3), "over budget saves the entire body");
 
 	const read = await notesRead.execute({ address: "custom", max_chars: 10 }, context);
 	assert.equal(Check(notesRead.outputSchema, wireResult(read)), true);
-	assert.deepEqual({ pinned: data(read).metadata.pinned, budget: data(read).metadata.budget, readonly: data(read).metadata.readonly }, { pinned: true, budget: 8, readonly: false });
-	assert.match(notesRead.render(read), /pinned true \| budget 8 \| readonly false/);
-	assert.match(notesRead.render(read), /<notesoup:warning>note body is 12 bytes \(budget 8\)/);
+	assert.deepEqual({ pinned: data(read).metadata.pinned, budget: data(read).metadata.budget, readonly: data(read).metadata.readonly }, { pinned: true, budget: 2, readonly: false });
+	assert.match(notesRead.render(read), /pinned true \| budget 2 \| readonly false/);
+	assert.match(notesRead.render(read), /<notesoup:warning>note body is 3 chars \(budget 2\)/);
 	const list = await notesList.execute({}, context);
 	assert.equal("outputSchema" in notesList, false);
 	assert.equal(data(list).files[0]!.pinned, true);
-	assert.match(notesList.render(list), /custom\.md \| pinned \| budget 8 \| updated/);
+	assert.match(notesList.render(list), /custom\.md \| pinned \| budget 2 \| updated/);
 	assert.doesNotMatch(notesList.render(list), /readonly false/);
-	assert.match(notesList.render(list), /<notesoup:warning>note body is 12 bytes \(budget 8\)/);
+	assert.match(notesList.render(list), /<notesoup:warning>note body is 3 chars \(budget 2\)/);
 	const search = await notesList.execute({ query: "😀", max_matches_per_note: 1 }, context);
-	assert.equal(data(search).files[0]!.budget, 8);
-	assert.match(notesList.render(search), /custom\.md \| pinned \| budget 8 \| updated/);
+	assert.equal(data(search).files[0]!.budget, 2);
+	assert.match(notesList.render(search), /custom\.md \| pinned \| budget 2 \| updated/);
 	assert.doesNotMatch(notesList.render(search), /readonly false/);
-	assert.match(notesList.render(search), /<notesoup:warning>note body is 12 bytes \(budget 8\)/);
+	assert.match(notesList.render(search), /<notesoup:warning>note body is 3 chars \(budget 2\)/);
 
 	await notes.write("unpinned-over", "x".repeat(8193));
 	const overflow = await notesRead.execute({ address: "unpinned-over" }, context);
-	assert.match(notesRead.render(overflow), /<notesoup:warning>note body is 8193 bytes \(budget 8192\); trim or split it\.<\/notesoup:warning>/);
+	assert.match(notesRead.render(overflow), /<notesoup:warning>note body is 8193 chars \(budget 8192\); trim or split it\.<\/notesoup:warning>/);
 
 	const larger = await notes.update("custom", undefined, { budget: 16, pinned: false });
 	assert.deepEqual(larger.warnings, []);
@@ -239,21 +239,21 @@ test("moves resolve absent policy at the new path, preserving explicit false/tru
 	assert.equal(effectiveNotePolicy((await notes.read("CHEATSHEET"))!.meta, "CHEATSHEET.md").pinned, false);
 });
 
-test("boot uses metadata pins, truncates over-budget pins at byte budget with outside warning, and names legacy over-cap omissions", async t => {
+test("boot uses metadata pins, truncates over-budget pins at char budget with outside warning, and names legacy over-cap omissions", async t => {
 	const { identity, notes, file, context } = fixture(t);
 	const body = "# Default rules\n\n- first rule\n  - nested rule\n\n```ts\n  const value = 1;\n```";
 	await notes.write("CHEATSHEET", body);
 	await notes.write("MAP", "# Unpinned map\nMAP_NOT_INJECTED", { pinned: false });
-	// 5 emojis (20 bytes) + 12 ASCII chars = 32 bytes; budget 10 bytes fits 2 emojis (8 bytes, 2 chars).
-	await notes.write("custom", "😀".repeat(5) + "TAIL_IS_HERE", { pinned: true, budget: 10 });
+	// 5 emojis + 12 ASCII chars = 17 Unicode code points; budget 2 fits 2 emojis without splitting surrogates.
+	await notes.write("custom", "😀".repeat(5) + "TAIL_IS_HERE", { pinned: true, budget: 2 });
 	await notes.write("nested/MAP", "# Nested map\nNESTED_NOT_INJECTED");
 	await notes.write("roomy", "R".repeat(3000), { pinned: true, budget: 3000 });
 	let rendered = await boot(identity);
 	const pinned = `── CHEATSHEET.md ──\n\n${body}\n\n── end of note ──`;
 	assert.ok(rendered.includes(pinned), "the pinned note retains its exact Markdown indentation");
 	assert.ok(rendered.indexOf(pinned) < rendered.indexOf("── custom.md ──"));
-	const customWarning = "<notesoup:warning>note body is 32 bytes (budget 10); boot truncates it to budget — trim, split, or unpin.</notesoup:warning>";
-	const customBlock = `${customWarning}\n── custom.md ──\n\n${"😀".repeat(2)}\n\n[truncated at 2/17; offset_chars=2]\n\n── end of note ──`;
+	const customWarning = "<notesoup:warning>note body is 17 chars (budget 2); boot truncates it to budget — trim, split, or unpin.</notesoup:warning>";
+	const customBlock = `${customWarning}\n── custom.md ──\n\n${"😀".repeat(2)}\n\n[truncated at 2/17 chars; offset_chars=2]\n\n── end of note ──`;
 	assert.ok(rendered.includes(customBlock), "warning sits outside the note frame and body truncates cleanly on a code-point boundary");
 	assert.equal(rendered.includes("TAIL_IS_HERE"), false, "overflow tail is truncated in boot");
 	const resumed = data(await notesRead.execute({ address: "custom", offset_chars: 2 }, context));
@@ -264,11 +264,11 @@ test("boot uses metadata pins, truncates over-budget pins at byte budget with ou
 	assert.match(rendered, /MAP.md ·/); // explicit false gets a normal recent seat
 
 	await notes.write("a", "body a", { pinned: true });
-	await notes.write("b", "😀", { pinned: true, budget: 2 }); // first char exceeds budget
+	await notes.write("b", "😀x", { pinned: true, budget: 1 });
 	await notes.write("z", "OMITTED_PIN_BODY");
 	writeFileSync(file("z.md"), readFileSync(file("z.md"), "utf8").replace("\n---\n\n", "\npinned: true\n---\n\n"));
 	rendered = await boot(identity);
-	assert.ok(rendered.includes("── b.md ──\n\n[truncated at 0/1; offset_chars=0]\n\n── end of note ──"), "zero-char cut emits clean marker without leading blank lines");
+	assert.ok(rendered.includes("── b.md ──\n\n😀\n\n[truncated at 1/2 chars; offset_chars=1]\n\n── end of note ──"));
 	assert.match(rendered, /<notesoup:warning>only 5 pinned notes per notebook are injected; omitted pins: z.md/);
 	assert.equal(rendered.includes("OMITTED_PIN_BODY"), false);
 });

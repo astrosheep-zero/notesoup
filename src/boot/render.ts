@@ -1,7 +1,8 @@
 import type { NotesNamespace, NotesSnapshot } from "./snapshot.js";
-import { effectiveNotePolicy, MAX_DESCRIPTION_CHARS, MAX_PINNED_NOTES, noteBudgetWarnings, pinnedPageOrder, renderWarnings, truncateToUtf8Bytes } from "../notes/policy.js";
+import { effectiveNotePolicy, isDefaultPinnedPath, MAX_DESCRIPTION_CHARS, MAX_PINNED_NOTES, noteBudgetWarnings, pinnedPageOrder, renderWarnings, truncateToChars } from "../notes/policy.js";
 import { collapseDescription } from "../notes/frontmatter.js";
 import type { NoteRow } from "../notes/index.js";
+import { codePointCount, sliceCodePoints } from "../text-match.js";
 import { WINDOW_IDENTITY_OPEN_TAG, WINDOW_IDENTITY_CLOSE_TAG, MAPS_BLOCK, NAMELESS_AGENT, renderProtocolBlock, type BootToolNames } from "./text.js";
 
 function relativeTime(timestamp: number, now: number): string {
@@ -20,8 +21,8 @@ export const SHELF_INDEX_MAX_CHARS = 4096;
 export const FALLBACK_TITLE_MAX_CHARS = 80;
 
 function truncated(text: string, max: number): string {
-	const chars = Array.from(text);
-	return chars.length > max ? `${chars.slice(0, max).join("")}…` : chars.join("");
+	const cut = sliceCodePoints(text, 0, max);
+	return cut.truncated ? `${cut.text}…` : cut.text;
 }
 
 function feedTitle(body: string): string | undefined {
@@ -49,12 +50,13 @@ function indexLine(row: NoteRow, openedAt: number): string {
 
 /** An underlined header is the classical plain-text document heading: no renderer required. */
 function section(label: string, body: string): string {
-	return `${label}\n${"─".repeat(Array.from(label).length)}\n\n${body}`;
+	return `${label}\n${"─".repeat(codePointCount(label))}\n\n${body}`;
 }
 
 export type BootPinnedNote = {
 	readonly address: string;
-	readonly bytes: number;
+	readonly chars: number;
+	readonly default?: boolean;
 	readonly truncated?: boolean;
 	readonly summary?: string;
 };
@@ -81,11 +83,12 @@ export function summarizeBootNotes(snapshot: NotesSnapshot): BootNotesSummary {
 			.sort((a, b) => pinnedPageOrder(a.path) - pinnedPageOrder(b.path) || a.path.localeCompare(b.path));
 		for (const row of pins.slice(0, MAX_PINNED_NOTES)) {
 			const policy = effectiveNotePolicy(row.meta, row.path);
-			const cut = truncateToUtf8Bytes(row.body, policy.budget);
+			const cut = truncateToChars(row.body, policy.budget);
 			const summary = summaryOf(row);
 			pinned.push({
 				address: row.address,
-				bytes: Buffer.byteLength(row.body, "utf8"),
+				chars: cut.totalChars,
+				...(isDefaultPinnedPath(row.path) ? { default: true } : {}),
 				...(cut.truncated ? { truncated: true } : {}),
 				...(summary === undefined ? {} : { summary }),
 			});
@@ -124,7 +127,7 @@ function notesIndex(snapshot: NotesSnapshot, tools: BootToolNames, agentName: st
 		for (const row of unpinned) {
 			if (index.length >= SHELF_INDEX_MAX_ENTRIES) break;
 			const line = indexLine(row, snapshot.openedAt);
-			const nextChars = usedChars + (index.length > 0 ? 1 : 0) + line.length;
+			const nextChars = usedChars + (index.length > 0 ? 1 : 0) + codePointCount(line);
 			if (index.length > 0 && nextChars > SHELF_INDEX_MAX_CHARS) break;
 			index.push(line);
 			usedChars = nextChars;
@@ -135,10 +138,10 @@ function notesIndex(snapshot: NotesSnapshot, tools: BootToolNames, agentName: st
 		const parts = pinned.map(row => {
 			const policy = effectiveNotePolicy(row.meta, row.path);
 			const warnings = noteBudgetWarnings(row.body, policy);
-			const cut = truncateToUtf8Bytes(row.body, policy.budget);
+			const cut = truncateToChars(row.body, policy.budget);
 			const body = !cut.truncated
 				? cut.text
-				: `${cut.text === "" ? "" : `${cut.text}\n\n`}[truncated at ${cut.shownChars}/${cut.totalChars}; offset_chars=${cut.shownChars}]`;
+				: `${cut.text === "" ? "" : `${cut.text}\n\n`}[truncated at ${cut.shownChars}/${cut.totalChars} chars; offset_chars=${cut.shownChars}]`;
 			const note = [`── ${row.address} ──`, body, "── end of note ──"].join("\n\n");
 			return warnings.length > 0 ? `${renderWarnings(warnings)}\n${note}` : note;
 		});

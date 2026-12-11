@@ -242,8 +242,8 @@ test("real policy receipts keep non-default policy and budget warnings visible i
 	t.after(() => rmSync(home, { recursive: true, force: true }));
 	const identity = { home, sessionId: "render", projectKey: "render", agent: "root", model: "test" };
 	const context = notesToolContext(identity, home);
-	await createNotesStore(identity).write("custom", "seed", { budget: 8, pinned: true });
-	const writeArgs = { address: "custom", content: "😀".repeat(3), pinned: true, readonly: false };
+	await createNotesStore(identity).write("custom", "seed", { budget: 2, pinned: true });
+	const writeArgs = { address: "custom", content: "---\ntitle: ignored\n---\n\n" + "😀".repeat(3), pinned: true, readonly: false };
 	const written = receiptResult(await notesWrite.execute(writeArgs, context));
 	const updateArgs = { address: "custom", readonly: true, edits: [{ oldText: "😀".repeat(3), newText: "😀".repeat(4) }] };
 	const updated = receiptResult(await notesUpdate.execute(updateArgs, context));
@@ -253,15 +253,16 @@ test("real policy receipts keep non-default policy and budget warnings visible i
 	assert.ok(read.structuredContent);
 	for (const expanded of [false, true]) {
 		const views = [
-			{ component: notesWriteRenderers.renderResult(written, { expanded }, flatTheme, { args: writeArgs }), locked: false, bytes: 12 },
-			{ component: notesUpdateRenderers.renderResult(updated, { expanded }, flatTheme, { args: updateArgs }), locked: true, bytes: 16 },
-			{ component: notesReadRenderers.renderResult(read, { expanded }, flatTheme), locked: true, bytes: 16 },
+			{ component: notesWriteRenderers.renderResult(written, { expanded }, flatTheme, { args: writeArgs }), locked: false, chars: 3 },
+			{ component: notesUpdateRenderers.renderResult(updated, { expanded }, flatTheme, { args: updateArgs }), locked: true, chars: 4 },
+			{ component: notesReadRenderers.renderResult(read, { expanded }, flatTheme), locked: true, chars: 4 },
 		];
-		for (const { component, locked, bytes } of views) {
-			const text = lines(component, 48).replace(/\s+/g, " ");
-			assert.ok(text.includes(locked ? "pinned | budget 8 | readonly" : "pinned | budget 8"), `got: ${text}`);
-			assert.ok(text.includes(`note body is ${bytes} bytes (budget 8)`), `warning must not be clipped or hidden when expanded=${expanded}`);
+		for (const { component, locked, chars } of views) {
+			const text = lines(component, 60).replace(/\s+/g, " ");
+			assert.ok(text.includes(locked ? "pinned | budget 2 | readonly" : "pinned | budget 2"), `got: ${text}`);
+			assert.ok(text.includes(`note body is ${chars} chars (budget 2)`), `warning must report chars and stay visible when expanded=${expanded}`);
 		}
+		assert.ok(lines(views[0]!.component, 80).includes("3 chars"), "notes_write counts persisted body chars without stripped frontmatter");
 	}
 });
 
@@ -333,10 +334,14 @@ test("boot summary entry renderer shows pinned notes, never hides when empty, an
 	const identity = { home, sessionId: "boot", projectKey: "boot", agent: "root", model: "test" };
 	const store = createNotesStore(identity);
 	await store.write("@project/arch.md", "architecture details", { pinned: true, description: "Core design" });
-	await store.write("@project/big.md", "x".repeat(32), { pinned: true, budget: 8 });
+	await store.write("@project/big.md", "中文".repeat(16), { pinned: true, budget: 8 });
+	await store.write("@self/CHEATSHEET.md", "规则".repeat(5), { budget: 8 });
+	await store.write("@human/CHEATSHEET.md", "human cheatsheet");
 	await store.write("@project/regular.md", "not pinned");
 	const summary = summarizeBootNotes(await loadNotesSnapshot(identity, Date.now()));
-	assert.equal(summary.pinned.length, 2);
+	assert.equal(summary.pinned.length, 4);
+	assert.equal(summary.pinned.filter((n) => !n.default).length, 2);
+	assert.equal(summary.pinned.find((n) => n.address === "@project/big.md")?.chars, 32);
 	assert.equal(summary.indexed, 1);
 
 	const registeredMessages = new Map<string, unknown>();
@@ -350,18 +355,26 @@ test("boot summary entry renderer shows pinned notes, never hides when empty, an
 	const bootEntry: PiCustomEntry = { type: "custom", id: "1", parentId: null, timestamp: "", customType: BOOT_SUMMARY_TYPE, data: summary };
 	const collapsed = lines(renderBootSummaryEntry(bootEntry, { ...msgOptions, expanded: false }, flatTheme)!, 100);
 	assert.ok(collapsed.includes("🥣 pinned · @project/arch.md, @project/big.md"));
-	assert.ok(collapsed.includes("1 truncated"));
+	assert.ok(!collapsed.includes("CHEATSHEET.md"), "default-pinned cheatsheets are omitted from the pinned list");
+	assert.ok(collapsed.includes("2 truncated"));
 	assert.ok(!collapsed.includes("indexed"), "collapsed line stays focused on pinned notes");
 
 	const expanded = lines(renderBootSummaryEntry(bootEntry, { ...msgOptions, expanded: true }, flatTheme)!, 100);
 	assert.ok(expanded.includes("🥣 boot · 2 pinned · 1 indexed"));
-	assert.ok(expanded.includes("@project/arch.md") && expanded.includes("Core design"));
-	assert.ok(expanded.includes("@project/big.md") && expanded.includes("truncated"));
+	assert.ok(expanded.includes("@project/arch.md · 20 chars — Core design"));
+	assert.ok(expanded.includes("@project/big.md · 32 chars · truncated"));
+	assert.ok(expanded.includes("truncated default pin: @self/CHEATSHEET.md (10 chars)"));
+	assert.ok(!expanded.includes("@human/CHEATSHEET.md"));
 
-	// Empty pin list stays visible (never hidden).
-	const emptySummary = { pinned: [], omittedPinned: [], indexed: 3, unavailable: [] };
-	const emptyEntry: PiCustomEntry = { type: "custom", id: "2", parentId: null, timestamp: "", customType: BOOT_SUMMARY_TYPE, data: emptySummary };
+	// Only default-pinned cheatsheets present -> still shows `none` cleanly (never hidden).
+	const defaultsOnly = { pinned: [{ address: "@self/CHEATSHEET.md", chars: 42, default: true }, { address: "@human/CHEATSHEET.md", chars: 42, default: true }], omittedPinned: [], indexed: 3, unavailable: [] };
+	const emptyEntry: PiCustomEntry = { type: "custom", id: "2", parentId: null, timestamp: "", customType: BOOT_SUMMARY_TYPE, data: defaultsOnly };
 	assert.equal(lines(renderBootSummaryEntry(emptyEntry, { ...msgOptions, expanded: false }, flatTheme)!, 80).trim(), "🥣 pinned · none");
+
+	// Legacy persisted summaries without `chars` still render without bytes/KB or undefined.
+	const legacyEntry: PiCustomEntry = { type: "custom", id: "2b", parentId: null, timestamp: "", customType: BOOT_SUMMARY_TYPE, data: { pinned: [{ address: "@project/old.md", bytes: 2048 }], omittedPinned: [], indexed: 0, unavailable: [] } };
+	const legacyExpanded = lines(renderBootSummaryEntry(legacyEntry, { ...msgOptions, expanded: true }, flatTheme)!, 80);
+	assert.ok(legacyExpanded.includes("@project/old.md") && !legacyExpanded.includes("KB") && !legacyExpanded.includes("undefined"));
 
 	// Malformed or empty custom entries stay invisible.
 	const malformed: PiCustomEntry = { type: "custom", id: "3", parentId: null, timestamp: "", customType: BOOT_SUMMARY_TYPE, data: {} };
