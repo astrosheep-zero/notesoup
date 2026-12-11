@@ -5,7 +5,7 @@ import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { VERSION, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { registerBudget } from "./budget.js";
-import { DREAM_NAMESPACE, HISTORY_NAMESPACE, NOTES_NAMESPACE, output } from "./tool-result.js";
+import { output } from "./tool-result.js";
 import { emptyBrainRenderers } from "./ui/tools.js";
 import { activeBranchTail, currentReset, currentWindowId, isCheckpointBackedReset, isNotesoupEnabled, isNotesoupSkillPath, isWindowBoot, isWindowBootEntry, isWindowMarker, markerResetOrigin, projectRootWindow, projectWindow, stripNotesoupProjection, type WindowMarker } from "./window.js";
 import { registerResetLifecycle } from "./reset/lifecycle.js";
@@ -31,9 +31,6 @@ function readPackageVersion(): string {
 }
 
 const buildLabel = `v${readPackageVersion()}`;
-const notesoupTools = [NOTES_NAMESPACE, HISTORY_NAMESPACE, DREAM_NAMESPACE]
-	.map(({ name, description }) => `${name}: ${description}`)
-	.join("\n") + "\nDiscover deferred tools through codemode or tool_search when available.";
 
 function branchHasWindowMarker(ctx: ExtensionContext, fromId?: string): boolean {
 	return ctx.sessionManager.getBranch(fromId).some((entry) => isWindowMarker(entry));
@@ -114,7 +111,6 @@ export function registerContext(pi: ExtensionAPI, settingsManager?: SettingsMana
 				!isNotesoupSkillPath(skill.filePath, notesoupSkillDirs));
 			return undefined;
 		}
-		event.systemPromptOptions.sections.notesoup_tools = notesoupTools;
 		event.systemPromptOptions.sections.notesoup_protocol = `${renderProtocolBlock({ ...DEFAULT_BOOT_TOOL_NAMES, preResetHints: PI_PRE_RESET_HINTS }, agentSlug())}\n\n${MAPS_BLOCK}`;
 		const internalTrigger = event.messageType === "custom" && (event.message.customType === MANUAL_WIPE_TYPE || event.message.customType === TURNOVER_TRIGGER_TYPE);
 		if (!internalTrigger) {

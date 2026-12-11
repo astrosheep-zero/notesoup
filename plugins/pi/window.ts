@@ -262,6 +262,100 @@ export function isNotesoupSkillPath(filePath: string, skillRoots: readonly strin
 	});
 }
 
+const NOTESOUP_NAMESPACE_NAMES: ReadonlySet<string> = new Set(["notes", "history", "dream"]);
+
+/** Drop notesoup's tools and namespaces from Pi's `<codemode>` section; undefined when empty. */
+function stripNotesoupCodemodeSection(text: string): string | undefined {
+	const wrapped = /^<codemode>\n([\s\S]*)\n<\/codemode>$/.exec(text);
+	const body = wrapped ? wrapped[1]! : text;
+	const lines = body.split("\n");
+	const out: string[] = [];
+	let inFence = false;
+	let skippingDecl = false;
+	let skippingNamespace = false;
+	let namespaceHeaderIndex = -1;
+	let keptNamespaces = 0;
+
+	for (const line of lines) {
+		if (/^```/.test(line)) {
+			inFence = !inFence;
+			if (!skippingDecl && !skippingNamespace) out.push(line);
+			continue;
+		}
+		if (!inFence) {
+			const heading = /^### `([^`]+)`(?: \(`([^`]+)`\))?$/.exec(line);
+			if (heading) {
+				skippingDecl = skippingNamespace || NOTESOUP_TOOL_NAMES.has(heading[1]!) || (heading[2] !== undefined && NOTESOUP_TOOL_NAMES.has(heading[2]));
+				if (!skippingDecl) out.push(line);
+				continue;
+			}
+			if (line.startsWith("Tools scripts can call: ")) {
+				skippingDecl = false;
+				const kept = line.slice("Tools scripts can call: ".length).split(", ").filter((name) => name && !NOTESOUP_TOOL_NAMES.has(name));
+				if (kept.length > 0) out.push(`Tools scripts can call: ${kept.join(", ")}`);
+				continue;
+			}
+			if (line.startsWith("Namespaces of tools scripts can call")) {
+				skippingDecl = false;
+				skippingNamespace = false;
+				namespaceHeaderIndex = out.length;
+				out.push(line);
+				continue;
+			}
+			if (namespaceHeaderIndex !== -1) {
+				const ns = /^- ([^:\s]+)(?::|$)/.exec(line);
+				if (ns) {
+					skippingDecl = false;
+					skippingNamespace = NOTESOUP_NAMESPACE_NAMES.has(ns[1]!);
+					if (!skippingNamespace) {
+						keptNamespaces++;
+						out.push(line);
+					}
+					continue;
+				}
+			}
+		}
+		if (skippingDecl || skippingNamespace) continue;
+		out.push(line);
+	}
+
+	if (namespaceHeaderIndex !== -1 && keptNamespaces === 0) out.splice(namespaceHeaderIndex, 1);
+	const cleaned = out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+	if (!cleaned) return undefined;
+	return wrapped ? `<codemode>\n${cleaned}\n</codemode>` : cleaned;
+}
+
+function stripSectionDelta(
+	sections: Record<string, string | null>,
+	key: string,
+	previous: string | undefined,
+	clean: (text: string) => string | undefined,
+): string | undefined {
+	const value = sections[key];
+	if (typeof value === "string") {
+		const cleaned = clean(value);
+		if (cleaned === undefined) {
+			if (previous !== undefined) {
+				sections[key] = null;
+				return undefined;
+			}
+			delete sections[key];
+			return previous;
+		}
+		if (cleaned === previous) {
+			delete sections[key];
+			return previous;
+		}
+		sections[key] = cleaned;
+		return cleaned;
+	}
+	if (value === null) {
+		if (previous === undefined) delete sections[key];
+		return undefined;
+	}
+	return previous;
+}
+
 /** Drop notesoup's own `<skill>` blocks; undefined when no skill block survives. */
 function stripNotesoupSkillBlocks(text: string, skillRoots: readonly string[]): string | undefined {
 	const stripped = text.replace(/^[ \t]*<skill>[\s\S]*?<\/skill>[ \t]*$\n?/gm, (block) => {
@@ -285,6 +379,7 @@ export function stripNotesoupProjection(messages: AgentMessage[], skillRoots: re
 	const result: AgentMessage[] = [];
 	let seenSystem = false;
 	let previousSkills: string | undefined;
+	let previousCodemode: string | undefined;
 	for (const message of messages) {
 		if (message.role === "custom") {
 			if (NOTESOUP_MESSAGE_TYPES.has(message.customType)) continue;
@@ -313,26 +408,8 @@ export function stripNotesoupProjection(messages: AgentMessage[], skillRoots: re
 			sections = { ...message.sections };
 			delete sections.notesoup_tools;
 			delete sections.notesoup_protocol;
-			const skills = sections.skills;
-			if (typeof skills === "string") {
-				const cleaned = stripNotesoupSkillBlocks(skills, skillRoots);
-				if (cleaned === undefined) {
-					if (previousSkills !== undefined) {
-						sections.skills = null;
-						previousSkills = undefined;
-					} else {
-						delete sections.skills;
-					}
-				} else if (cleaned === previousSkills) {
-					delete sections.skills;
-				} else {
-					sections.skills = cleaned;
-					previousSkills = cleaned;
-				}
-			} else if (skills === null) {
-				if (previousSkills === undefined) delete sections.skills;
-				else previousSkills = undefined;
-			}
+			previousSkills = stripSectionDelta(sections, "skills", previousSkills, (text) => stripNotesoupSkillBlocks(text, skillRoots));
+			previousCodemode = stripSectionDelta(sections, "codemode", previousCodemode, stripNotesoupCodemodeSection);
 			if (Object.keys(sections).length === 0) delete cloned.sections;
 			else cloned.sections = sections;
 		}

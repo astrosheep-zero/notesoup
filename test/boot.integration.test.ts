@@ -609,14 +609,57 @@ test("--no-notesoup starts disabled; /notesoup on overrides it and /notesoup res
 	assert.match((await runCommand(captured, "notesoup", "", ctx))[0]?.message ?? "", /notesoup off/);
 
 	const disabledMessages = [
-		{ role: "system", content: "", timestamp: 0, sections: { preamble: "p", notesoup_tools: "tools", notesoup_protocol: "protocol" },
+		{ role: "system", content: "", timestamp: 0, sections: {
+			preamble: "p",
+			notesoup_tools: "tools",
+			notesoup_protocol: "protocol",
+			codemode: [
+				"<codemode>",
+				"### `empty_brain`",
+				"```ts",
+				"async function empty_brain(): Promise<string>",
+				"```",
+				"",
+				"Tools scripts can call: empty_brain, keep_tool",
+				'Namespaces of tools scripts can call; a namespace is not a tool, api("<namespace>") shows its tools:',
+				"- dream: Consolidate one project's notes",
+				"- history: Session history",
+				"- notes: Notes you choose to keep",
+				"",
+				"### `notes_read`",
+				"```ts",
+				"async function notes_read(): Promise<object>",
+				"```",
+				"",
+				"- square: Shared square",
+				"</codemode>",
+			].join("\n"),
+		},
 			toolsAdded: [...NOTESOUP_TOOL_NAMES].map((name) => ({ name, description: name, parameters: {} })) },
 		{ role: "custom", customType: MARKER_TYPE, content: "hidden marker", display: false, timestamp: 0 },
 		{ role: "user", content: "hello", timestamp: 0 },
 	];
 	const projected = await runContextWithSystemHook(captured, ctx, disabledMessages);
 	const providerMessages = projected?.messages as Array<{ role?: string; customType?: string; sections?: Record<string, string | null>; toolsAdded?: unknown[] }>;
-	assert.deepEqual(providerMessages[0]?.sections, { preamble: "p" }, "notesoup sections never reach the provider");
+	assert.deepEqual(providerMessages[0]?.sections, {
+		preamble: "p",
+		codemode: [
+			"<codemode>",
+			"Tools scripts can call: keep_tool",
+			'Namespaces of tools scripts can call; a namespace is not a tool, api("<namespace>") shows its tools:',
+			"- square: Shared square",
+			"</codemode>",
+		].join("\n"),
+	}, "notesoup sections and codemode entries never reach the provider");
+	const notesoupOnlyCodemode = await runContextWithSystemHook(captured, ctx, [
+		{ role: "system", content: "", timestamp: 0, sections: {
+			preamble: "p",
+			codemode: '<codemode>\nNamespaces of tools scripts can call; a namespace is not a tool, api("<namespace>") shows its tools:\n- dream: Dream\n- history: History\n- notes: Notes\n</codemode>',
+		} },
+		{ role: "user", content: "hello", timestamp: 0 },
+	]);
+	const notesoupOnlySystem = (notesoupOnlyCodemode?.messages as Array<{ sections?: Record<string, string | null> }>)[0];
+	assert.deepEqual(notesoupOnlySystem?.sections, { preamble: "p" }, "a codemode section with only notesoup namespaces is dropped completely");
 	assert.equal(providerMessages[0]?.toolsAdded, undefined, "notesoup tools never reach the provider");
 	assert.equal(providerMessages.some((message) => message.role === "custom" && message.customType === MARKER_TYPE), false);
 

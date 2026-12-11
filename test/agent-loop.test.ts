@@ -33,7 +33,6 @@ import { registerBudget } from "../plugins/pi/budget.js";
 import { estimateContextTokens } from "../plugins/pi/estimate.js";
 import { BETWEEN_TURNS_CONTINUATIONS, FORCED_CONTINUATIONS, GUIDANCE_OPEN_TAG, NORMAL_CONTINUATIONS, warningPrompt } from "../src/budget/text.js";
 import { commandWarningContent, PI_PRE_RESET_HINTS } from "../plugins/pi/text.js";
-import { DREAM_NAMESPACE, HISTORY_NAMESPACE, NOTES_NAMESPACE } from "../plugins/pi/tool-result.js";
 
 type StreamScript = (request: number, context: AgentContext) => AssistantMessage | Promise<AssistantMessage>;
 type Hook = (pi: ExtensionAPI, getSession: () => AgentSession, requests: AgentContext[]) => void;
@@ -393,15 +392,13 @@ test("real AgentSession: markers land before steered and idle user input as well
 	}
 });
 
-test("real AgentSession: protocol and tool directory stay in system while window snapshots remain user data across reset", async (t) => {
+test("real AgentSession: protocol stays in system while window snapshots remain user data across reset", async (t) => {
 	let fixture!: Fixture;
-	let directory: string | undefined;
 	const notesRoot = mkdtempSync(join(tmpdir(), "notesoup-system-split-"));
 	t.after(() => rmSync(notesRoot, { recursive: true, force: true }));
 	const notes = createNotesStore({ home: notesRoot, sessionId: "seed", projectKey: "seed", agent: "anonymous", model: "default" });
 	await notes.write("@human/CHEATSHEET.md", "HUMAN_PIN_BEFORE_RESET");
 	const activeTools = ["empty_brain", "get_context_remaining", "notes_write"];
-	const namespaces = [NOTES_NAMESPACE, HISTORY_NAMESPACE, DREAM_NAMESPACE];
 	fixture = await openFixture({
 		notesRoot,
 		compactionEnabled: false,
@@ -411,8 +408,8 @@ test("real AgentSession: protocol and tool directory stay in system while window
 		}),
 		script: (request, context) => {
 			const system = getCurrentSystemMessage(context.messages);
-			const section = system?.sections?.notesoup_tools;
 			assert.equal(system?.sections?.notesoup_protocol, `<notesoup_protocol>\n${renderProtocolBlock({ ...DEFAULT_BOOT_TOOL_NAMES, preResetHints: PI_PRE_RESET_HINTS }, agentSlug())}\n\n${MAPS_BLOCK}\n</notesoup_protocol>`, "only existing fixed teaching enters the named system section");
+			assert.equal(system?.sections?.notesoup_tools, undefined, "tool discovery uses Pi's codemode section instead of a duplicate notesoup_tools section");
 			assert.equal(getSystemMessageText(system!).includes("HUMAN_PIN_"), false, "even @human pins never become system instructions");
 			const boots = context.messages.filter((message) => message.role === "user" && JSON.stringify(message.content).includes(WINDOW_IDENTITY_OPEN_TAG));
 			assert.equal(boots.length, 1, "one user boot reaches the provider");
@@ -432,14 +429,9 @@ test("real AgentSession: protocol and tool directory stay in system while window
 				assert.equal(probe.hardReserveDue(ctx, context.messages), true, "pre-send accounting includes the real system protocol");
 				assert.equal(probe.hardReserveDue(ctx, withoutProtocol), false);
 			}
-			assert.equal(typeof section, "string", "the directory reaches the model as a named system section");
-			for (const { name, description } of namespaces) assert.ok(section!.includes(`${name}: ${description}`));
 			assert.ok(system?.sections?.preamble?.includes("Use the tools as requested."), "the host prompt is preserved");
 			assert.ok(system?.sections?.host_context?.includes("Host-owned context"), "other sections are preserved");
 			assert.deepEqual(system?.toolsAdded?.map((tool) => tool.name).sort(), activeTools, "discovery does not activate tools");
-			if (directory === undefined) directory = section!;
-			else assert.equal(section, directory, "the directory is unchanged across requests and reset");
-			assert.equal(context.messages.filter((message) => message.role === "system" && message.sections?.notesoup_tools !== undefined).length, 1, "unchanged content adds no section delta");
 			return request === 2
 				? assistant(fixture, [{ type: "toolCall", id: "directory-reset", name: "empty_brain", arguments: {} }], "toolUse")
 				: assistant(fixture, [{ type: "text", text: "directory available" }]);
@@ -2207,7 +2199,6 @@ test("real AgentSession: /notesoup off strips teaching, skills and tools, surviv
 				}), false, "empty delta system messages are dropped while off");
 			} else if (request === 4) {
 				assert.ok(system?.sections?.notesoup_protocol?.includes(NOTES_PROTOCOL_OPEN_TAG), "the protocol returns after /notesoup on");
-				assert.equal(typeof system?.sections?.notesoup_tools, "string", "the tool directory returns");
 				const skills = system?.sections?.skills ?? "";
 				for (const name of ["notesoup", "dream", "keep-skill"]) assert.ok(skills.includes(`<name>${name}</name>`), `${name} skill is visible after on`);
 				assert.deepEqual(getCurrentTools(context.messages).map((tool) => tool.name).sort(), allTools, "all 12 notesoup tools return");

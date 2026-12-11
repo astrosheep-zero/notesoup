@@ -8,7 +8,7 @@ The package provides `/skill:notesoup-guide`, a short self-contained guide to th
 
 `/skill:dream` reviews notes in the current agent session, following the shared `playbook.md`.
 
-In Pi the session gets three hidden `dream_*` tools; they are not declared to the model and are found with `tool_search` or codemode's `searchTools("dream")`:
+In Pi the session gets three hidden `dream_*` tools; they are not declared to the model and are found with `tool_search` or codemode's `api("dream")`:
 
 - `dream_begin(cwd?)` opens one project, by default the current one, as in `@projects/<name>/`. Pass `cwd` to select a directory's project (relative paths resolve against the host cwd). It lists that project's notes and every session note whose frontmatter `project` names it, crumpled notes included. While it is open, `notes_write` and `notes_update` may edit those addresses (existing notes only in other sessions), and reads leave no access stamp. Other projects stay read-only.
 - `dream_forget(address)` permanently deletes one crumpled note within reach; live notes refuse.
