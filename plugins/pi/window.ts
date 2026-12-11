@@ -231,6 +231,7 @@ export const NOTESOUP_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"dream_begin",
 	"dream_forget",
 	"dream_end",
+	"history_sessions",
 	"history_list",
 	"history_search",
 	"history_read",

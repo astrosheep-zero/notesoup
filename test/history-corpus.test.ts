@@ -11,7 +11,7 @@ import { parseSessionSelector, type HistoryContext, type HistoryHarness, type Hi
 import { allItems, projectHistory, type DecodedHistoryItem, type HistoryProjection } from "../src/history/history.js";
 import { claudeHistoryFromJsonl, offlineClaudeHead, offlineClaudeHistoryFromJsonl } from "../src/history/claude.js";
 import { piHistoryFromJsonl } from "../src/history/pi.js";
-import { historyList, historySearch, historyRead } from "../src/tools/history.js";
+import { historyList, historySearch, historyRead, historySessions } from "../src/tools/history.js";
 import { TOOL_OUTPUT_MAX_BYTES } from "../src/tools/output.js";
 import type { Outcome } from "../src/result.js";
 
@@ -64,7 +64,7 @@ async function fixture(t: TestContext) {
 }
 
 test("session schemas are optional and non-empty, while the current projection keeps its exact wire shape", async () => {
-	for (const operation of [historyList, historySearch, historyRead]) {
+	for (const operation of [historySessions, historyList, historySearch, historyRead]) {
 		const params = operation === historyRead ? { seq: 1 } : operation === historySearch ? { query: "needle" } : {};
 		assert.equal(Check(operation.parameters, params), true);
 		assert.equal(Check(operation.parameters, { ...params, session: "" }), false);
@@ -135,6 +135,10 @@ test("all single-session recipes preserve the resolved identity, including folde
 	assert.equal(data(read).session, "claude:target-session");
 	assert.match(historyRead.render(read), /^session claude:target-session \| seq 3 \| user/);
 	assert.match(historyRead.render(read), /→ history_list: .*"session":"claude:target-session"/);
+	const searched = await historySearch.execute({ session: "target", query: ["first", "middle", "last"], ...filters }, ctx);
+	const continuation = JSON.parse(/→ older: (\{[^\n]+\})/.exec(historySearch.render(searched))![1]!);
+	assert.equal(continuation.session, "claude:target-session");
+	assert.deepEqual(data(await historySearch.execute(continuation, ctx)).items.map((item) => item.seq), [3]);
 });
 
 test("recipes expand a fold at seq 1 and read its neighborhood from the start", async () => {
@@ -163,9 +167,9 @@ test("recipes expand a fold at seq 1 and read its neighborhood from the start", 
 
 test("bounds and wildcard refusals precede discovery, and read accepts no wildcard selector", async () => {
 	const ctx: HistoryContext = { current: () => { throw new Error("must not load current"); }, corpus: { currentHarness: "pi", sessions: async () => { throw new Error("must not discover"); } } };
-	refusal(await historyList.execute({ session: "pi:*", after: 1 }, ctx), "invalid_bounds");
-	refusal(await historyList.execute({ session: "pi:*", before: 5 }, ctx), "invalid_bounds");
-	refusal(await historyList.execute({ session: "pi:*", since: "3" }, ctx), "invalid_bounds");
+	refusal(await historyList.execute({ session: "pi:*" }, ctx), "invalid_session");
+	refusal(await historyList.execute({ session: "*", after: 1 }, ctx), "invalid_session");
+	refusal(await historySessions.execute({ since: "3" }, ctx), "invalid_bounds");
 	refusal(await historyRead.execute({ session: "*", seq: 1 }, ctx), "invalid_session");
 	refusal(await historySearch.execute({ session: "*", query: "needle", since: "3" }, ctx), "invalid_bounds");
 	assert.deepEqual(data(await historySearch.execute({ session: "*", query: "" }, ctx)), { items: [], has_older: false, has_newer: false });
@@ -220,7 +224,7 @@ test("wildcard query merges every role chronologically, limits from either end, 
 	assert.equal(data(await historySearch.execute({ session: "pi:absent*", query: "needle" }, ctx)).items.length, 0);
 	const text = historySearch.render(result);
 	assert.deepEqual([...text.matchAll(/^=== session (.+) ===$/gm)].map(match => match[1]), ["pi:pi-one", "claude:claude-one", `codex:${CODEX}`]);
-	assert.match(text, /=== session pi:pi-one ===\nseq 1 \| user[\s\S]*?\nseq 3 \| tool[\s\S]*?\n=== session claude:claude-one ===/);
+	assert.match(text, /=== session pi:pi-one ===\ncwd \/workspace\nseq 1 \| user[\s\S]*?\nseq 3 \| tool[\s\S]*?\n=== session claude:claude-one ===/);
 });
 
 test("bounded wildcard search scans every session and orders untimed and tied matches", async () => {
@@ -245,27 +249,32 @@ test("bounded wildcard search scans every session and orders untimed and tied ma
 	assert.deepEqual(seen, ["z", "a", "m"]);
 });
 
-test("wildcard history_list browses recent sessions, keeps canonical IDs, and history_search returns empty for empty queries", async (t) => {
+test("history_sessions browses recent sessions with cwd/counts/spans, while history_search returns empty for empty queries", async (t) => {
 	const { ctx } = await fixture(t);
-	const result = await historyList.execute({ session: "*" }, ctx);
+	const result = await historySessions.execute({}, ctx);
 	const page = data(result);
-	assert.deepEqual(page.items.map((item) => "seq" in item ? [item.session, item.seq, item.role] : null), [
-		["pi:pi-one", 1, "user"], ["claude:claude-one", 1, "user"], ["pi:current", 1, "user"], [`codex:${CODEX}`, 2, "assistant"],
+	assert.deepEqual(page.sessions.map((entry) => [entry.session, entry.representative.seq, entry.representative.role]), [
+		["pi:current", 1, "user"],
+		[`codex:${CODEX}`, 2, "assistant"],
+		["claude:claude-one", 1, "user"],
+		["pi:pi-one", 1, "user"],
 	]);
 	assert.equal(page.has_older, false);
 	assert.equal(page.has_newer, false);
+	const rendered = historySessions.render(result);
+	assert.match(rendered, /=== session pi:pi-one ===\ncwd \/workspace \| 2 events \| /);
 	for (const query of ["", [], ["", ""]]) {
 		assert.deepEqual(data(await historySearch.execute({ session: "*", query }, ctx)), { items: [], has_older: false, has_newer: false });
 	}
-	const harness = data(await historyList.execute({ session: "claude:*" }, ctx));
-	assert.deepEqual(harness.items.map((item) => item.session), ["claude:claude-one"]);
-	assert.equal(data(await historyList.execute({ session: "pi:absent*" }, ctx)).items.length, 0);
+	const harness = data(await historySessions.execute({ session: "claude:*" }, ctx));
+	assert.deepEqual(harness.sessions.map((entry) => entry.session), ["claude:claude-one"]);
+	assert.equal(data(await historySessions.execute({ session: "pi:absent*" }, ctx)).sessions.length, 0);
 });
 
-test("session overviews order discovery by mtime, stop at the session limit, then sort representatives by event time", async () => {
+test("history_sessions uses update time consistently and bounds each cold page to limit+1 reads", async () => {
 	const loaded: number[] = [];
 	const sessions = Array.from({ length: 25 }, (_, index): HistorySession => {
-		const createdAt = new Date(Date.parse(AT) + (25 - index) * 1000).toISOString();
+		const createdAt = new Date(Date.parse(AT) + index * 1000).toISOString();
 		return {
 			harness: "pi", id: `s-${index}`, modifiedAt: index,
 			async load(queries) {
@@ -276,24 +285,45 @@ test("session overviews order discovery by mtime, stop at the session limit, the
 		};
 	});
 	const ctx = context(sessions);
-	const recent = data(await historyList.execute({ session: "*" }, ctx));
+	const recent = data(await historySessions.execute({}, ctx));
 	assert.equal(recent.has_older, true);
 	assert.equal(recent.has_newer, false);
-	assert.deepEqual(loaded, Array.from({ length: 20 }, (_, index) => 24 - index));
-	assert.deepEqual(recent.items.map((item) => item.session), loaded.map((index) => `pi:s-${index}`));
+	assert.deepEqual(loaded, Array.from({ length: 21 }, (_, index) => 24 - index));
+	assert.deepEqual(recent.sessions.map((entry) => entry.session), Array.from({ length: 20 }, (_, index) => `pi:s-${24 - index}`));
 	loaded.length = 0;
-	const oldest = data(await historyList.execute({ session: "*", since: AT, limit: 2 }, ctx));
+	const oldest = data(await historySessions.execute({ since: AT, limit: 2 }, ctx));
 	assert.equal(oldest.has_older, false);
 	assert.equal(oldest.has_newer, true);
-	assert.deepEqual(loaded, [0, 1]);
-	assert.deepEqual(oldest.items.map((item) => item.session), ["pi:s-1", "pi:s-0"]);
+	// index 0 is AT (excluded by exclusive `since: AT`), so index 1, 2, 3 are loaded to fill 2 + 1 lookahead.
+	assert.deepEqual(loaded, [0, 1, 2, 3]);
+	assert.deepEqual(oldest.sessions.map((entry) => entry.session), ["pi:s-1", "pi:s-2"]);
 	loaded.length = 0;
-	const pattern = data(await historyList.execute({ session: "pi:s-2*", limit: 2 }, ctx));
-	assert.deepEqual(loaded, [24, 23]);
-	assert.deepEqual(pattern.items.map((item) => item.session), ["pi:s-24", "pi:s-23"]);
-	const all = data(await historyList.execute({ session: "*", limit: 25 }, ctx));
+	const pattern = data(await historySessions.execute({ session: "pi:s-2*", limit: 2 }, ctx));
+	assert.deepEqual(loaded, [24, 23, 22]);
+	assert.deepEqual(pattern.sessions.map((entry) => entry.session), ["pi:s-24", "pi:s-23"]);
+	const all = data(await historySessions.execute({ limit: 25 }, ctx));
 	assert.equal(all.has_older, false);
 	assert.equal(all.has_newer, false);
+
+	// File update order need not agree with message timestamps. Ties and clock skew must not lose sessions.
+	for (const s of sessions) s.modifiedAt = Math.floor((25 - Number(s.id.slice(2))) / 2) * 1000;
+	for (const since of [undefined, AT]) {
+		let cursor: string | undefined;
+		const seen: string[] = [];
+		do {
+			loaded.length = 0;
+			const result = await historySessions.execute({ since, limit: 2, cursor }, ctx);
+			const page = data(result);
+			seen.push(...page.sessions.map((entry) => entry.session));
+			assert.ok(loaded.length <= 3, "cursor discards prior pages before decoding");
+			const footer = /→ (?:older|newer): (\{[^\n]+\})/.exec(historySessions.render(result));
+			cursor = footer ? JSON.parse(footer[1]!).cursor : undefined;
+		} while (cursor);
+		const expected = sessions.filter((s) => since === undefined || s.id !== "s-0")
+			.sort((a, b) => (since ? a.modifiedAt - b.modifiedAt : b.modifiedAt - a.modifiedAt) || a.id.localeCompare(b.id))
+			.map((s) => `pi:${s.id}`);
+		assert.deepEqual(seen, expected);
+	}
 });
 
 test("session representatives respect visibility, role/time filters, opening users and dialogue/any fallbacks", async () => {
@@ -305,7 +335,7 @@ test("session representatives respect visibility, role/time filters, opening use
 	];
 	const p = projectHistory([{ windowId: "w", items: messages.map(([role, text, seconds], index) => ({ seq: index + 1, windowId: "w", role, text, createdAt: at(seconds) })) }], 8, new Set([1, 2, 3, 4, 5, 6, 7, 8]));
 	const ctx = context([descriptor("claude", "topic", p)]);
-	const chosen = async (params: Partial<Parameters<typeof historyList.execute>[0]>) => data(await historyList.execute({ session: "*", ...params }, ctx)).items.map((item) => item.seq);
+	const chosen = async (params: Partial<Parameters<typeof historySessions.execute>[0]>) => data(await historySessions.execute({ session: "*", ...params }, ctx)).sessions.map((entry) => entry.representative.seq);
 	assert.deepEqual(await chosen({}), [3]);
 	assert.deepEqual(await chosen({ roles: ["user"] }), [5]);
 	assert.deepEqual(await chosen({ roles: ["assistant"] }), [4]);
@@ -319,8 +349,8 @@ test("session representatives respect visibility, role/time filters, opening use
 	assert.deepEqual(await chosen({ since: at(4) }), [8]);
 	assert.deepEqual(await chosen({ since: at(4), roles: ["user"] }), []);
 	const noUsers = { ...p, windows: p.windows.map((window) => ({ ...window, items: window.items.filter((item) => item.role !== "user") })) };
-	const fallback = data(await historyList.execute({ session: "*" }, context([descriptor("pi", "assistant-topic", noUsers)])));
-	assert.deepEqual(fallback.items.map((item) => "seq" in item ? item.seq : null), [4]);
+	const fallback = data(await historySessions.execute({}, context([descriptor("pi", "assistant-topic", noUsers)])));
+	assert.deepEqual(fallback.sessions.map((entry) => entry.representative.seq), [4]);
 });
 
 test("empty, filtered-out and unavailable sessions do not consume overview slots", async () => {
@@ -330,12 +360,14 @@ test("empty, filtered-out and unavailable sessions do not consume overview slots
 		{ ...descriptor("pi", "empty", projectHistory([], 0, new Set())), modifiedAt: 5 },
 		{ ...descriptor("pi", "filtered", projection("context", "system")), modifiedAt: 4 },
 		{ ...descriptor("pi", "topic"), modifiedAt: 3 },
-		{ ...descriptor("pi", "unneeded"), modifiedAt: 2, load: async () => { throw new Error("must not load beyond limit"); } },
+		{ ...descriptor("pi", "topic-two"), modifiedAt: 2 },
+		{ ...descriptor("pi", "unneeded"), modifiedAt: 1, load: async () => { throw new Error("must not load beyond limit+1"); } },
 	].map((session) => ({ ...session, async load() { loaded.push(session.id); return session.load(); } }));
-	const page = data(await historyList.execute({ session: "*", roles: ["user"], limit: 1 }, context(sessions)));
-	assert.deepEqual(page.items.map((item) => item.session), ["pi:topic"]);
+	const page = data(await historySessions.execute({ roles: ["user"], limit: 1 }, context(sessions)));
+	assert.deepEqual(page.sessions.map((entry) => entry.session), ["pi:topic"]);
+	assert.equal(page.has_older, true);
 	assert.ok(loaded.includes("empty") && loaded.includes("filtered") && !loaded.includes("unneeded"));
-	assert.deepEqual(data(await historyList.execute({ session: "*" }, context([]))), { items: [], has_older: false, has_newer: false });
+	assert.equal(data(await historySessions.execute({}, context([]))).sessions.length, 0);
 });
 
 test("wildcard queries reach lazy loaders and pre-filtered misses are not errors", async () => {
@@ -356,7 +388,7 @@ test("wildcard queries reach lazy loaders and pre-filtered misses are not errors
 test("query offsets and text continuation retain cross-session identity and Unicode coordinates", async (t) => {
 	const { ctx } = await fixture(t);
 	const result = await historySearch.execute({ session: "pi:pi-one", query: "NEEDLE", roles: ["user"], max_chars_per_item: 3 }, ctx);
-	assert.match(historySearch.render(result), /^=== session pi:pi-one ===\nseq 1 \| user \| [^|\n]+ \| offset_chars 5\nNEE \[truncated\]/);
+	assert.match(historySearch.render(result), /^=== session pi:pi-one ===\ncwd \/workspace\nseq 1 \| user \| [^|\n]+ \| offset_chars 5\nNEE \[truncated\]/);
 	const page = data(result);
 	const hit = page.items[0]!;
 	assert.ok("seq" in hit);
@@ -420,9 +452,9 @@ test("oversized cross-session reads/searches obey the rendered text budget and r
 	assert.ok(Buffer.byteLength(historyRead.render(read)) <= TOOL_OUTPUT_MAX_BYTES);
 	assert.equal(data(read).session, "codex:long-id");
 	assert.ok(data(read).next_offset_chars! > 0);
-	const overview = await historyList.execute({ session: "*", max_chars_per_item: 50_000 }, ctx);
-	assert.ok(Buffer.byteLength(historyList.render(overview)) <= TOOL_OUTPUT_MAX_BYTES);
-	assert.equal(data(overview).items.length, 1);
+	const overview = await historySessions.execute({ session: "*", max_chars_per_item: 50_000 }, ctx);
+	assert.ok(Buffer.byteLength(historySessions.render(overview)) <= TOOL_OUTPUT_MAX_BYTES);
+	assert.equal(data(overview).sessions.length, 1);
 	assert.equal(data(overview).has_older, false);
 	assert.equal(data(overview).has_newer, false);
 });
@@ -449,9 +481,10 @@ test("qualified lookup and current-harness matches do not inspect unrelated root
 	assert.equal(data(await historySearch.execute({ session: "pi:*", query: "needle" }, ctx)).items.length, 7);
 });
 
-test("cross-session Claude gaps are visible even on an empty page, budgeted, and outside document offsets", async (t) => {
+test("cross-session Claude gaps are visible even on an empty page, budgeted, and preserve leading-context Unicode offsets", async (t) => {
 	const f = await fixture(t);
-	await f.put(f.claudePath, rows([{ type: "assistant", uuid: "head", parentUuid: "missing", sessionId: "claude-one", timestamp: AT, message: { role: "assistant", content: "😀needle" + "x".repeat(50_000) } }]));
+	const leadEmojis = "😀".repeat(60);
+	await f.put(f.claudePath, rows([{ type: "assistant", uuid: "head", parentUuid: "missing", sessionId: "claude-one", timestamp: AT, message: { role: "assistant", content: leadEmojis + "needle" + "x".repeat(50_000) } }]));
 	const empty = await historySearch.execute({ session: "claude:claude-one", query: "absent" }, f.ctx);
 	assert.equal(data(empty).items.length, 0);
 	assert.match(data(empty).notice!, /missing ancestor.*"missing"/);
@@ -462,12 +495,34 @@ test("cross-session Claude gaps are visible even on an empty page, budgeted, and
 	assert.ok(Buffer.byteLength(historySearch.render(list)) <= TOOL_OUTPUT_MAX_BYTES);
 	const hit = data(list).items[0]!;
 	assert.ok("seq" in hit);
-	assert.equal(hit.offset_chars, 1);
+	assert.equal(hit.offset_chars, 12, "48 code points of leading context before matchOffset 60 starts at code point 12");
 	const read = await historyRead.execute({ session: hit.session, seq: hit.seq, offset_chars: hit.offset_chars, max_chars: 50_000 }, f.ctx);
 	assert.match(data(read).notice!, /history is incomplete/);
-	assert.ok(data(read).text.startsWith("needle"));
+	assert.ok(data(read).text.startsWith("😀".repeat(48) + "needle"));
 	assert.ok(!data(read).text.includes("missing ancestor"));
 	assert.ok(Buffer.byteLength(historyRead.render(read)) <= TOOL_OUTPUT_MAX_BYTES);
+});
+
+test("wildcard history_search omits gap notices for sessions absent from the returned page", async (t) => {
+	const f = await fixture(t);
+	await f.put(f.claudePath, rows([
+		{ type: "api-request-blob", payload: "raw-only-token" },
+		{ type: "assistant", uuid: "head", parentUuid: "missing", sessionId: "claude-one", timestamp: "2026-10-05T10:00:00.000Z", message: { role: "assistant", content: "needle older" } },
+	]));
+	// Raw prefilter hit inside non-message metadata yields 0 matches and no notice on a wildcard query.
+	const wildEmpty = await historySearch.execute({ session: "claude:*", query: "raw-only-token" }, f.ctx);
+	assert.equal(data(wildEmpty).items.length, 0);
+	assert.equal(data(wildEmpty).notice, undefined);
+	assert.equal(historySearch.render(wildEmpty), "No events match these filters.");
+	// When a broken session's hit is evicted by limit, its notice does not pollute the page either.
+	const evicted = await historySearch.execute({ session: "*", query: "needle", limit: 1 }, f.ctx);
+	assert.equal(data(evicted).items.length, 1);
+	assert.notEqual(data(evicted).items[0]!.session, "claude:claude-one");
+	assert.equal(data(evicted).notice, undefined);
+	// When the broken session DOES appear in the returned page, its notice is shown.
+	const included = await historySearch.execute({ session: "claude:*", query: "needle" }, f.ctx);
+	assert.equal(data(included).items.length, 1);
+	assert.match(data(included).notice!, /session claude:claude-one:.*missing ancestor.*"missing"/);
 });
 
 test("wildcards skip corrupt and unreadable sessions, while single-session lists and reads still refuse", async (t) => {
@@ -476,11 +531,12 @@ test("wildcards skip corrupt and unreadable sessions, while single-session lists
 	const sessions = await f.corpus.sessions();
 	await rm(f.claudePath);
 	const ctx: HistoryContext = { current: () => projection(), corpus: { currentHarness: "pi", sessions: async () => sessions } };
-	for (const result of [await historyList.execute({ session: "*" }, ctx), await historySearch.execute({ session: "*", query: "needle" }, ctx)]) {
-		const page = data(result);
-		assert.ok(page.items.length > 0);
-		assert.ok(page.items.every((item) => item.session !== "pi:broken" && item.session !== "claude:claude-one"));
-	}
+	const dirRes = data(await historySessions.execute({ session: "*" }, ctx));
+	assert.ok(dirRes.sessions.length > 0);
+	assert.ok(dirRes.sessions.every((entry) => entry.session !== "pi:broken" && entry.session !== "claude:claude-one"));
+	const searchRes = data(await historySearch.execute({ session: "*", query: "needle" }, ctx));
+	assert.ok(searchRes.items.length > 0);
+	assert.ok(searchRes.items.every((item) => item.session !== "pi:broken" && item.session !== "claude:claude-one"));
 	for (const session of ["pi:broken", "claude:claude-one"]) {
 		assert.ok(refusal(await historySearch.execute({ session, query: "absent" }, ctx), "history_unavailable").includes(session));
 		refusal(await historyRead.execute({ session, seq: 1 }, ctx), "history_unavailable");
@@ -674,7 +730,78 @@ test("offline Claude attachments and retry branches are readable and searchable 
 		const page = data(await historySearch.execute({ session, query: "needle" }, f.ctx));
 		assert.deepEqual(page.items.map((item) => "seq" in item ? item.seq : null), [3]);
 	}
-	assert.deepEqual(data(await historyList.execute({ session: "claude:*" }, f.ctx)).items.map((item) => "seq" in item ? item.seq : null), [1]);
+	assert.deepEqual(data(await historySessions.execute({ session: "claude:*" }, f.ctx)).sessions.map((entry) => entry.representative.seq), [1]);
+});
+
+test("cwd filter, match:all, max_matches_per_session, and cursor pagination work across history_sessions and history_search", async (t) => {
+	const f = await fixture(t);
+	const alphaDir = join(f.home, "projects/alpha-app");
+	const betaDir = join(f.home, "projects/beta-lib");
+	await mkdir(join(alphaDir, "sub"), { recursive: true });
+	await mkdir(betaDir, { recursive: true });
+
+	await f.put(join(f.roots.pi, "--alpha--", "2026-10-06T01-00-00_alpha.jsonl"), rows([
+		{ type: "session", version: 3, id: "alpha", cwd: join(alphaDir, "sub"), timestamp: AT },
+		...Array.from({ length: 8 }, (_, idx) => ({
+			type: "message",
+			id: `m-${idx}`,
+			parentId: idx === 0 ? null : `m-${idx - 1}`,
+			timestamp: new Date(Date.parse(AT) + (idx + 1) * 1000).toISOString(),
+			message: { role: "user", content: idx % 2 === 0 ? `alpha tokenA and tokenB #${idx}` : `alpha tokenA only #${idx}` },
+		})),
+	]), 50);
+	await f.put(join(f.roots.claude, "--beta--", "beta.jsonl"), rows([
+		{ type: "user", uuid: "b1", parentUuid: null, sessionId: "beta", cwd: betaDir, timestamp: new Date(Date.parse(AT) + 2000).toISOString(), message: { role: "user", content: "beta tokenA and tokenB" } },
+	]), 60);
+
+	const corpus = localHistoryCorpus({ home: f.home, env: {}, summaryCacheRoot: join(f.home, "history-cache") });
+	const ctx: HistoryContext = { cwd: alphaDir, corpus };
+
+	// cwd: "." matches alphaDir and its subdirectory, excluding betaDir and /workspace.
+	const hereSessions = data(await historySessions.execute({ cwd: "." }, ctx));
+	assert.deepEqual(hereSessions.sessions.map((s) => s.session), ["pi:alpha"]);
+	// Substring cwd match works case-insensitively.
+	const subSessions = data(await historySessions.execute({ cwd: "BETA-LIB" }, ctx));
+	assert.deepEqual(subSessions.sessions.map((s) => s.session), ["claude:beta"]);
+
+	// match: "all" requires every term in the same event; default "any" matches either.
+	const allHits = data(await historySearch.execute({ session: "*", query: ["tokenA", "tokenB"], match: "all" }, ctx));
+	assert.equal(allHits.items.length, 5); // 4 in pi:alpha + 1 in claude:beta
+	const anyDefaultCapped = await historySearch.execute({ session: "*", query: ["tokenA", "tokenB"] }, ctx);
+	// pi:alpha has 8 matches for tokenA, capped to 5 by default on wildcard searches!
+	assert.equal(data(anyDefaultCapped).items.length, 6); // 5 capped from pi:alpha + 1 from claude:beta
+	assert.match(historySearch.render(anyDefaultCapped), /\(\+3 more matches in this session; pass session: "pi:alpha" to search all\)/);
+
+	// Explicit max_matches_per_session: 20 lifts the cap; cursor pages through all 9 hits without overlap or gaps.
+	const collected: string[] = [];
+	let cursor: string | undefined;
+	for (let step = 0; step < 10; step++) {
+		const pageRes = await historySearch.execute({ session: "*", query: "tokenA", max_matches_per_session: 20, limit: 2, ...(cursor ? { cursor } : {}) }, ctx);
+		const text = historySearch.render(pageRes);
+		for (const item of data(pageRes).items) collected.push(`${item.session}#${item.seq}`);
+		const nextMatch = /→ older: (\{[^\n]+\})/.exec(text);
+		if (!nextMatch) {
+			assert.equal(data(pageRes).has_older, false);
+			break;
+		}
+		cursor = (JSON.parse(nextMatch[1]!) as { cursor: string }).cursor;
+	}
+	assert.equal(collected.length, 9);
+	assert.equal(new Set(collected).size, 9, "cursor visits every hit once without duplicates");
+
+	// Session directory cursor pages cleanly across all sessions.
+	const seenSessions: string[] = [];
+	let dirCursor: string | undefined;
+	for (let step = 0; step < 10; step++) {
+		const dirPage = await historySessions.execute({ limit: 2, ...(dirCursor ? { cursor: dirCursor } : {}) }, ctx);
+		const text = historySessions.render(dirPage);
+		for (const s of data(dirPage).sessions) seenSessions.push(s.session);
+		const nextMatch = /→ older: (\{[^\n]+\})/.exec(text);
+		if (!nextMatch) break;
+		dirCursor = (JSON.parse(nextMatch[1]!) as { cursor: string }).cursor;
+	}
+	assert.equal(seenSessions.length, 5);
+	assert.equal(new Set(seenSessions).size, 5);
 });
 
 test("offline Pi follows persisted parent links, preserves branch seq holes and rejects corrupt ancestry", async () => {

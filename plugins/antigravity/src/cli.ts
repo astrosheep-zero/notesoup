@@ -2,19 +2,27 @@ import { runToolServer, type Meta } from "../../mcp/server.js";
 import { bindOperation, createNoteTools } from "../../mcp/operations.js";
 import type { HistoryContext } from "../../../src/history/corpus.js";
 import { localHistoryCorpus } from "../../../src/history/local.js";
-import { historyList, historyRead, historySearch } from "../../../src/tools/history.js";
+import { historyList, historyRead, historySearch, historySessions } from "../../../src/tools/history.js";
 import { preInvocation } from "./hooks.js";
 import { resolveContext } from "./identity.js";
 
 async function main(): Promise<void> {
 	if (process.argv[2] === "mcp") {
 		const history = async (meta: Meta): Promise<HistoryContext> => {
-			await resolveContext(meta);
-			return { corpus: localHistoryCorpus({}) };
+			const notes = await resolveContext(meta);
+			return { cwd: notes.cwd, corpus: localHistoryCorpus({}) };
 		};
 		await runToolServer({
 			name: "notesoup",
-			...createNoteTools(meta => resolveContext(meta), [bindOperation(historyList, history), bindOperation(historySearch, history), bindOperation(historyRead, history)]),
+			...createNoteTools(
+				meta => resolveContext(meta),
+				[
+					bindOperation(historySessions, history),
+					bindOperation(historyList, history),
+					bindOperation(historySearch, history),
+					bindOperation(historyRead, history),
+				],
+			),
 		});
 		return;
 	}

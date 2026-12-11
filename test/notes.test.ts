@@ -43,7 +43,7 @@ test("tools register their namespaces and sequential note mutations", () => {
 	for (const name of ["notes_write", "notes_update", "notes_read", "notes_list"]) {
 		assert.equal(captured.tools.get(name)?.namespace?.name, "notes", `${name} is in notes`);
 	}
-	for (const name of ["history_list", "history_read", "history_search"]) {
+	for (const name of ["history_sessions", "history_list", "history_read", "history_search"]) {
 		assert.equal(captured.tools.get(name)?.namespace?.name, "history", `${name} is in history`);
 	}
 });

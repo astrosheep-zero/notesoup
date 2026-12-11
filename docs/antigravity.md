@@ -13,7 +13,7 @@ agy plugin install plugins/antigravity
 agy plugin list
 ```
 
-For upgrades, repeat `agy plugin install` with the new build. Start or resume a conversation after installation. Notesoup does not request permissive global tool settings; approve its MCP calls using Antigravity's ordinary permissions. Its native MCP server appears as `notesoup_notesoup`, with `notes_write`, `notes_update`, `notes_read`, `notes_list`, `history_list`, `history_search`, and `history_read`. Calling `history_*` without an explicit `session` selector refuses with `history_unavailable`, while explicit selectors (such as `*`, `pi:<id>`, `claude:<id>`, or `codex:<id>`) read local Pi/Claude/Codex transcripts through the shared read-only corpus.
+For upgrades, repeat `agy plugin install` with the new build. Start or resume a conversation after installation. Notesoup does not request permissive global tool settings; approve its MCP calls using Antigravity's ordinary permissions. Its native MCP server appears as `notesoup_notesoup`, with `notes_write`, `notes_update`, `notes_read`, `notes_list`, `history_sessions`, `history_list`, `history_search`, and `history_read`. Calling `history_list`, `history_search`, or `history_read` without an explicit `session` selector refuses with `history_unavailable`, while `history_sessions` and explicit selectors (such as `*`, `pi:<id>`, `claude:<id>`, or `codex:<id>`) read local Pi/Claude/Codex transcripts through the shared read-only corpus.
 
 Run `agy plugin disable notesoup` to disable the hooks and tools or `agy plugin uninstall notesoup` to remove the plugin. Neither command deletes the notes library. The default notes location is `~/.agents/notes`; set an absolute `NOTESOUP_HOME` before launching `agy` to use a different library.
 

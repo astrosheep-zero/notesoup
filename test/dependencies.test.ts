@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -73,6 +73,26 @@ test("history resolves without a direct or transitive tool-layer dependency", ()
 	assert.deepEqual(dependencyViolations(root, sources(join(root, "src/history")), parsed.options, new Set(["typebox"])), []);
 });
 
+test("resolved history layers stay pure or storage-agnostic across transitive edges", () => {
+	const root = repository();
+	const path = (name: string) => resolve(root, "src/history", name + ".ts");
+	const codecs = ["history", "pi", "claude", "codex", "codex-transcript", "prefilter"].map(path);
+	const query = path("query"), corpus = path("corpus");
+	const tool = resolve(root, "src/tools/history.ts");
+	const permitted = new Map([
+		...codecs.map((entry) => [entry, new Set(codecs)] as const),
+		[query, new Set([path("history"), query])],
+		[corpus, new Set([path("history"), query, corpus])],
+		[tool, new Set([path("history"), query, corpus, path("cwd")])],
+	]);
+	const config = ts.readConfigFile(join(root, "tsconfig.json"), ts.sys.readFile);
+	const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
+	assert.deepEqual(dependencyViolations(root, [...permitted.keys()], parsed.options, new Set(["typebox"]), (entry, target) => {
+		if (target.startsWith(resolve(root, "src/history") + "/")) return permitted.get(entry)!.has(target);
+		return !((entry === query || entry === corpus) && target.startsWith("node:"));
+	}), []);
+});
+
 test("the resolved history boundary rejects direct and indirect tool edges even through a previously visited shared module", t => {
 	const root = mkdtempSync(join(tmpdir(), "notesoup-history-boundary-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -97,6 +117,21 @@ test("the resolved history boundary rejects direct and indirect tool edges even 
 	put("src/shared.ts", 'export type Value = string;');
 	put("src/history/query.ts", 'export type { Value } from "../shared.js";');
 	assert.deepEqual(dependencyViolations(root, ["src/history/query.ts"], fixtureOptions, new Set()), []);
+
+	// A domain policy sees resolved aliases and transitive built-ins, even if the shared entry was visited first.
+	const query = resolve(realpathSync(root), "src/history/query.ts");
+	const decoder = resolve(realpathSync(root), "src/history/pi.ts");
+	const allowed = (entry: string, target: string) => entry !== query || (target !== decoder && target !== "node:fs");
+	put("src/history/pi.ts", "export type Value = string;");
+	const aliased = { ...fixtureOptions, paths: { "@storage": ["src/history/pi.ts"] } };
+	put("src/shared.ts", 'export type { Value } from "@storage";');
+	assert.deepEqual(dependencyViolations(root, ["src/shared.ts", "src/history/query.ts"], aliased, new Set(), allowed), [
+		"src/history/query.ts -> src/shared.ts -> src/history/pi.ts",
+	]);
+	put("src/shared.ts", 'export type { Stats as Value } from "node:fs";');
+	assert.deepEqual(dependencyViolations(root, ["src/shared.ts", "src/history/query.ts"], options, new Set(), allowed), [
+		"src/history/query.ts -> src/shared.ts -> node:fs",
+	]);
 });
 
 test("a clean production tarball install loads both public entries", async (t) => {
@@ -259,7 +294,7 @@ test("AST guard sees every literal module edge, not import-like prose or comment
 
 test("the core entry is host-neutral and the Pi plugin entry owns the extension", () => {
 	assert.deepEqual(Object.keys(core).sort(), [
-		"DEFAULT_BOOT_TOOL_NAMES", "NoteError", "createNotesStore", "deriveThresholds", "effectiveNotePolicy", "historyList", "historyRead", "historySearch",
+		"DEFAULT_BOOT_TOOL_NAMES", "NoteError", "createNotesStore", "deriveThresholds", "effectiveNotePolicy", "historyList", "historyRead", "historySearch", "historySessions",
 		"loadNotesSnapshot", "noteIdentity", "notesIdentityForCall", "notesList", "notesRead", "notesToolContext", "notesUpdate", "notesWrite", "projectHistory",
 		"projectKey", "remainingBudget", "renderBootBlock", "renderProtocolBlock", "selectContinuation", "slugify",
 		"unavailableNotesSnapshot", "warningPrompt", "WARNING_BODY",
@@ -285,8 +320,8 @@ test("the configured extension source is the executable current entry", async ()
 		registerTool(tool: ToolDefinition) { tools.push(tool); },
 		registerCommand(name: string) { commands.push(name); },
 	} as unknown as ExtensionAPI);
-	assert.deepEqual(tools.map((tool) => tool.name).sort(), ["dream_begin", "dream_end", "dream_forget", "empty_brain", "get_context_remaining", "history_list", "history_read", "history_search", "notes_list", "notes_read", "notes_update", "notes_write"]);
-	assert.deepEqual(tools.filter((tool) => tool.exposure === "deferred").map((tool) => tool.name).sort(), ["dream_begin", "dream_end", "dream_forget", "history_list", "history_read", "history_search"], "dream and history tools stay hidden until searched");
+	assert.deepEqual(tools.map((tool) => tool.name).sort(), ["dream_begin", "dream_end", "dream_forget", "empty_brain", "get_context_remaining", "history_list", "history_read", "history_search", "history_sessions", "notes_list", "notes_read", "notes_update", "notes_write"]);
+	assert.deepEqual(tools.filter((tool) => tool.exposure === "deferred").map((tool) => tool.name).sort(), ["dream_begin", "dream_end", "dream_forget", "history_list", "history_read", "history_search", "history_sessions"], "dream and history tools stay hidden until searched");
 	assert.deepEqual(commands.sort(), ["empty", "fresh-window", "notesoup"]);
 });
 

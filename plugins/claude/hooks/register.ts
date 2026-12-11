@@ -314,7 +314,7 @@ async function capCommand($: Engine, state: ResetState, health: ToolsHealth, arg
     if (remaining !== null) fields.push(`${remaining.toLocaleString("en-US")} tokens left`)
     if (health.started) {
       const total = (health.wipe ? 1 : 0) + (health.remaining ? 1 : 0) + health.notes + health.history
-      fields.push(`tools ${total}/9`)
+      fields.push(`tools ${total}/10`)
     }
     fields.push(state.history?.sessionId === state.identity?.sessionId ? "history ready" : "history unavailable")
   }
@@ -758,7 +758,7 @@ async function callNotesTool($: Engine, state: ResetState, e: ToolCallInput): Pr
     const limits = usage ? await limitsOf($, state, usage) : undefined
     return { result: JSON.stringify({ remaining_tokens: remainingTokensFor(limits, usage) }) }
   }
-  const history = name === "history_list" || name === "history_search" || name === "history_read"
+  const history = name === "history_sessions" || name === "history_list" || name === "history_search" || name === "history_read"
   if (history && agentId !== undefined) return errorResult("history is unavailable for subagents; main-session history is not their transcript")
   const result = await run($, { op: "tool", tool: name, params, identity, history: state.history }, history ? HISTORY_TIMEOUT_MS : TIMEOUT_MS)
   if (!result.ok) return errorResult(result.error)

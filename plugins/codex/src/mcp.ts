@@ -3,7 +3,7 @@ import { bindOperation, createNoteTools } from "../../mcp/operations.js";
 import { createToolServer, runToolServer } from "../../mcp/server.js";
 import type { Meta } from "../../mcp/server.js";
 import type { HistoryContext } from "../../../src/history/corpus.js";
-import { historyList, historySearch, historyRead } from "../../../src/tools/history.js";
+import { historyList, historyRead, historySearch, historySessions } from "../../../src/tools/history.js";
 import { CodexIdentityError, notesIdentityFor, mcpPluginDataRoot, readBinding, rootSessionIdOf, safeThreadId, turnModel, type ThreadBinding } from "./identity.js";
 import { readCodexHistory } from "../../../src/history/codex.js";
 import { localHistoryCorpus } from "../../../src/history/local.js";
@@ -81,14 +81,26 @@ function toolSet(env: NodeJS.ProcessEnv) {
 		await readNative(binding, rootSessionId, () => readState(sourceOf(binding)), meta, env);
 		return notesToolContext(notesIdentityFor(binding, model), binding.cwd);
 	};
-	const history = async (meta: Meta, params: Record<string, unknown>): Promise<HistoryContext> => {
+	const history = (alwaysCorpus = false) => async (meta: Meta, params: Record<string, unknown>): Promise<HistoryContext> => {
 		const { binding, rootSessionId } = await identityFor(meta, env);
 		const current = async () => (await readNative(binding, rootSessionId, () => readCodexHistory(sourceOf(binding)), meta, env) as Awaited<ReturnType<typeof readCodexHistory>>).projection;
-		if (params.session === undefined) return current();
+		if (!alwaysCorpus && params.session === undefined) return current();
 		await readNative(binding, rootSessionId, () => readState(sourceOf(binding)), meta, env);
-		return { current, corpus: localHistoryCorpus({ env, current: { harness: "codex", id: binding.threadId, load: async () => ({ projection: await current() }) } }) };
+		return { current, cwd: binding.cwd, corpus: localHistoryCorpus({ env, current: { harness: "codex", id: binding.threadId, load: async () => ({ projection: await current() }) } }) };
 	};
-	return { name: "notesoup", ...createNoteTools(notes, [bindOperation(historyList, history), bindOperation(historySearch, history), bindOperation(historyRead, history)], "codex_error") };
+	return {
+		name: "notesoup",
+		...createNoteTools(
+			notes,
+			[
+				bindOperation(historySessions, history(true)),
+				bindOperation(historyList, history()),
+				bindOperation(historySearch, history()),
+				bindOperation(historyRead, history()),
+			],
+			"codex_error",
+		),
+	};
 }
 
 export const createServer = (env: NodeJS.ProcessEnv = process.env) => createToolServer(toolSet(env));

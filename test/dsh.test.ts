@@ -73,8 +73,12 @@ test("dsh registered tools query other DSH sessions and foreign Pi files through
 	assert.match(foreign.value as string, /^session pi:foreign-pi \| seq 1 \| user/);
 	const across = await invoke("history_search", { session: "*", query: "needle" });
 	assert.equal(across.isError, false, JSON.stringify(across));
-	assert.match(across.value as string, /^=== session dsh:target ===\nseq /m);
-	assert.match(across.value as string, /^=== session pi:foreign-pi ===\nseq /m);
+	assert.match(across.value as string, /^=== session dsh:target ===\n(?:cwd [^\n]+\n)?seq /m);
+	assert.match(across.value as string, /^=== session pi:foreign-pi ===\n(?:cwd [^\n]+\n)?seq /m);
+	const sessions = await invoke("history_sessions", {});
+	assert.equal(sessions.isError, false, JSON.stringify(sessions));
+	assert.match(sessions.value as string, /^=== session dsh:target ===$/m);
+	assert.match(sessions.value as string, /^=== session pi:foreign-pi ===$/m);
 });
 
 test("dsh boot freezes across note writes, rotates before the next wire request, and keeps raw history", async (t) => {

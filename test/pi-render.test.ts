@@ -15,6 +15,7 @@ import {
 	historyListRenderers,
 	historyReadRenderers,
 	historySearchRenderers,
+	historySessionsRenderers,
 	notesListRenderers,
 	notesReadRenderers,
 	notesUpdateRenderers,
@@ -152,6 +153,13 @@ test("notes_list, history_*, dream_*, and get_context_remaining render compact s
 	assert.ok(listCollapsed.includes("listed 3 notes · 1 pinned · +2 more"));
 	assert.ok(listCollapsed.includes("1 notebook unavailable"));
 	assert.ok(lines(notesListRenderers.renderResult(listRes, { expanded: true }, flatTheme)).includes("- b.md"));
+
+	const hSessions = lines(historySessionsRenderers.renderResult({
+		content: [{ type: "text", text: "sessions" }],
+		isError: false,
+		details: { summary: { count: 4, hasOlder: true, hasNewer: false } },
+	}, { expanded: false }, flatTheme));
+	assert.equal(hSessions, "history · 4 sessions · more older");
 
 	const hList = lines(historyListRenderers.renderResult({
 		content: [{ type: "text", text: "timeline" }],

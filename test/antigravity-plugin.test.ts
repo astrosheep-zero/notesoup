@@ -80,7 +80,7 @@ test("installed-shape stdio transport exposes notes and cross-harness history, r
 	await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "mcp"], env }));
 	t.after(() => client.close());
 	const tools = (await client.listTools()).tools;
-	assert.deepEqual(tools.map(x => x.name).sort(), ["history_list", "history_read", "history_search", "notes_list", "notes_read", "notes_update", "notes_write"]);
+	assert.deepEqual(tools.map(x => x.name).sort(), ["history_list", "history_read", "history_search", "history_sessions", "notes_list", "notes_read", "notes_update", "notes_write"]);
 	for (const tool of tools) {
 		if (tool.name === "notes_read") assert.equal(tool.outputSchema?.type, "object");
 		else assert.equal(tool.outputSchema, undefined);
@@ -111,7 +111,7 @@ test("installed-shape stdio transport exposes notes and cross-harness history, r
 	const noCurrent = await client.callTool({ name: "history_list", arguments: {}, _meta: meta(ROOT) });
 	assert.equal(noCurrent.isError, true);
 	assert.match(JSON.stringify(noCurrent), /history_unavailable/);
-	const overview = await client.callTool({ name: "history_list", arguments: { session: "*" }, _meta: meta(ROOT) });
+	const overview = await client.callTool({ name: "history_sessions", arguments: {}, _meta: meta(ROOT) });
 	assert.notEqual(overview.isError, true, JSON.stringify(overview));
 	assert.match(JSON.stringify(overview), /pi:foreign-pi/);
 	const searched = await client.callTool({ name: "history_search", arguments: { session: "pi:*", query: "needle" }, _meta: meta(ROOT) });
@@ -120,7 +120,7 @@ test("installed-shape stdio transport exposes notes and cross-harness history, r
 	const readEvent = await client.callTool({ name: "history_read", arguments: { session: "pi:foreign", seq: 1 }, _meta: meta(ROOT) });
 	assert.notEqual(readEvent.isError, true, JSON.stringify(readEvent));
 	assert.match(JSON.stringify(readEvent), /session pi:foreign-pi \| seq 1 \| user/);
-	const unboundHistory = await client.callTool({ name: "history_list", arguments: { session: "*" }, _meta: { [`${prefix}root_conversation_id`]: ROOT } });
+	const unboundHistory = await client.callTool({ name: "history_sessions", arguments: {}, _meta: { [`${prefix}root_conversation_id`]: ROOT } });
 	assert.equal(unboundHistory.isError, true);
 	assert.doesNotMatch(JSON.stringify(unboundHistory), /foreign-pi/);
 });

@@ -1,44 +1,72 @@
-/** A read-only history corpus: identity/discovery is separate from loading a projection. */
+/** Abstract read-only history corpus: pure identity/selector resolution and lazy session contract. No filesystem or SQLite dependencies. */
 import { failure, success, type Outcome } from "../result.js";
-import type { HistoryEvent, HistoryProjection, HistoryRole } from "./history.js";
-import { sessionRepresentative, type HistorySelection } from "./query.js";
+import type { SearchMatchMode } from "../text-match.js";
+import type { HistoryEvent, HistoryProjection } from "./history.js";
+import {
+	overviewFromProjection,
+	type CwdFilter,
+	type HistorySelection,
+	type HistorySessionOverview,
+	type ProjectionSummary,
+	type SessionSearchHit,
+} from "./query.js";
 
+export type { HistorySessionOverview, SessionSearchHit } from "./query.js";
 export type HistoryHarness = "pi" | "claude" | "codex" | "dsh";
 export type HistorySessionData = { projection: HistoryProjection; notice?: string };
-export type HistorySessionRepresentative = { event: HistoryEvent | undefined; notice?: string };
-export type HistorySessionSummary = {
-	event: HistoryEvent | undefined;
-	latestByRole: Partial<Record<HistoryRole, HistoryEvent>>;
-	minCreatedAt: number | null;
-	maxCreatedAt: number | null;
-	hasUntimed: boolean;
+export type HistorySessionMeta = ProjectionSummary & { notice?: string };
+export type HistoryEventRead =
+	| { kind: "event"; event: HistoryEvent; cwd?: string; notice?: string }
+	| { kind: "unknown_seq"; highestSeq: number }
+	| { kind: "empty_seq" }
+	| { kind: "off_branch"; notice?: string };
+export type SessionSearchMatch = {
+	session: string;
+	cwd?: string;
 	notice?: string;
-	/** Populated only on a cold miss so partial-overlap callers reuse the decoded projection without rereading. */
-	loaded?: HistorySessionData;
+	hits: readonly SessionSearchHit[];
 };
 export type HistorySession = {
 	harness: HistoryHarness;
 	id: string;
 	modifiedAt: number;
-	load(queries?: readonly string[]): Promise<HistorySessionData | undefined>;
-	/** Strict, unfiltered overview only; never used for a live binding or filtered history. */
-	loadRepresentative?(): Promise<HistorySessionRepresentative>;
-	/** Strict summary (default representative, latest per role, exact time span); loads & caches on miss. */
-	loadSummary?(): Promise<HistorySessionSummary>;
-	/** Read-only check of an already warm, validated summary; returns undefined on miss without decoding. */
-	peekSummary?(): Promise<HistorySessionSummary | undefined>;
+	/** Strict uncached decode from the persisted source (after optional streaming prefilter). */
+	load(queries?: readonly string[], matchMode?: SearchMatchMode): Promise<HistorySessionData | undefined>;
+	/** Cached projection read (validates source fingerprints before reusing derived cache). */
+	loadCached?(): Promise<HistorySessionData>;
+	/** Fast overview (representative, cwd, event count, and activity span) for `history_sessions`. */
+	loadOverview?(scoped: HistorySelection): Promise<HistorySessionOverview>;
+	/** Read-only check of already warm, validated session metadata; returns undefined on miss without decoding. */
+	peekMeta?(): Promise<HistorySessionMeta | undefined>;
+	/** Fast point read of a single event seq without materializing the whole session in memory. */
+	readEvent?(seq: number): Promise<HistoryEventRead>;
 };
 export type HistoryCorpus = {
 	currentHarness?: HistoryHarness;
 	sessions(harness?: HistoryHarness): Promise<HistorySession[]>;
+	/**
+	 * Optional corpus-level search accelerator (such as an indexed local cache).
+	 * Emits matches for every session it answers directly and returns the set of handled `HistorySession`s;
+	 * unhandled sessions fall back to `session.load`.
+	 */
+	search?(
+		sessions: readonly HistorySession[],
+		scoped: HistorySelection,
+		cwdFilter: CwdFilter | undefined,
+		onMatch: (match: SessionSearchMatch) => void,
+	): Promise<ReadonlySet<HistorySession>>;
 };
 /** A lazy current projection preserves native host checks, without requiring it for a foreign read or corpus-only host. */
-export type HistoryContext = HistoryProjection | { current?: () => HistoryProjection | Promise<HistoryProjection>; corpus: HistoryCorpus };
+export type HistoryContext = HistoryProjection | { current?: () => HistoryProjection | Promise<HistoryProjection>; cwd?: string; corpus: HistoryCorpus };
 export type SessionSelector = { harness?: HistoryHarness; id: string; wildcard: boolean };
 const HARNESSES = new Set<string>(["pi", "claude", "codex", "dsh"]);
 
 export function sessionIdentity(session: Pick<HistorySession, "harness" | "id">): string {
 	return `${session.harness}:${session.id}`;
+}
+
+export function contextCwd(context: HistoryContext): string | undefined {
+	return context.cwd;
 }
 
 export function parseSessionSelector(value: string): Outcome<SessionSelector> {
@@ -77,65 +105,68 @@ export async function resolveSession(corpus: HistoryCorpus | undefined, selector
 	return success(matches[0]!);
 }
 
-export type SummaryResolution =
-	| { kind: "empty" }
-	| { kind: "hit"; event: HistoryEvent | undefined; notice?: string }
-	| { kind: "miss" };
-
-/** Decide whether a strict summary proves 0 matches, gives an exact representative, or needs full decoding. */
-export function resolveSummaryForSelection(summary: HistorySessionSummary, scoped: HistorySelection): SummaryResolution {
-	const afterAt = scoped.after && "at" in scoped.after ? scoped.after.at : undefined;
-	const beforeAt = scoped.before && "at" in scoped.before ? scoped.before.at : undefined;
-	if (afterAt !== undefined || beforeAt !== undefined) {
-		if (summary.maxCreatedAt === null || summary.minCreatedAt === null) return { kind: "empty" };
-		if (afterAt !== undefined && summary.maxCreatedAt <= afterAt) return { kind: "empty" };
-		if (beforeAt !== undefined && summary.minCreatedAt >= beforeAt) return { kind: "empty" };
-	}
-	if (scoped.query?.length) return { kind: "miss" };
-	const fullyInsideBounds = (afterAt === undefined && beforeAt === undefined)
-		|| (!summary.hasUntimed && summary.minCreatedAt !== null && summary.maxCreatedAt !== null
-			&& (afterAt === undefined || summary.minCreatedAt > afterAt)
-			&& (beforeAt === undefined || summary.maxCreatedAt < beforeAt));
-	if (!fullyInsideBounds) return { kind: "miss" };
-	if (!scoped.roles) return { kind: "hit", event: summary.event, notice: summary.notice };
-	let best: HistoryEvent | undefined;
-	for (const role of scoped.roles) {
-		const candidate = summary.latestByRole[role];
-		if (candidate && (!best || candidate.seq > best.seq)) best = candidate;
-	}
-	return { kind: "hit", event: best, notice: summary.notice };
+/** True when a session's recorded timestamp span cannot intersect exclusive `after`/`before` time bounds. */
+export function sessionDisjointFromBounds(
+	meta: Pick<HistorySessionMeta, "minCreatedAt" | "maxCreatedAt">,
+	scoped: HistorySelection,
+): boolean {
+	const afterAt = scoped.after && "at" in scoped.after ? scoped.after.at : scoped.since;
+	const beforeAt = scoped.before && "at" in scoped.before ? scoped.before.at : scoped.until;
+	if (afterAt === undefined && beforeAt === undefined) return false;
+	if (meta.maxCreatedAt === null || meta.minCreatedAt === null) return true;
+	return (afterAt !== undefined && meta.maxCreatedAt <= afterAt)
+		|| (beforeAt !== undefined && meta.minCreatedAt >= beforeAt);
 }
 
-export async function loadHistorySummary(session: HistorySession): Promise<Outcome<HistorySessionSummary>> {
-	if (!session.loadSummary) return failure("history_unavailable", `Session ${sessionIdentity(session)} has no summary loader`);
-	try { return success(await session.loadSummary()); }
-	catch (error) { return unavailableSession(session, error); }
-}
-
-export async function loadHistoryRepresentative(session: HistorySession): Promise<Outcome<HistorySessionRepresentative>> {
-	if (session.loadRepresentative) {
-		try { return success(await session.loadRepresentative()); }
+export async function loadHistoryOverview(session: HistorySession, scoped: HistorySelection): Promise<Outcome<HistorySessionOverview>> {
+	if (session.loadOverview) {
+		try { return success(await session.loadOverview(scoped)); }
 		catch (error) { return unavailableSession(session, error); }
 	}
-	const result = await loadHistorySession(session);
-	return result.ok ? success({ event: sessionRepresentative(result.data.projection, {}), notice: result.data.notice }) : result;
+	const loaded = await loadHistorySession(session);
+	if (!loaded.ok) return loaded;
+	return success(overviewFromProjection(loaded.data.projection, scoped, loaded.data.notice));
 }
 
 function unavailableSession(session: HistorySession, error: unknown): Outcome<never> {
 	return failure("history_unavailable", `Cannot read session ${sessionIdentity(session)}: ${error instanceof Error ? error.message : String(error)}`);
 }
 
+export async function loadCachedHistorySession(session: HistorySession): Promise<Outcome<HistorySessionData>> {
+	if (session.loadCached) {
+		try { return success(await session.loadCached()); }
+		catch (error) { return unavailableSession(session, error); }
+	}
+	return loadHistorySession(session);
+}
+
 export function loadHistorySession(session: HistorySession): Promise<Outcome<HistorySessionData>>;
-export function loadHistorySession(session: HistorySession, queries: readonly string[] | undefined): Promise<Outcome<HistorySessionData | undefined>>;
-export async function loadHistorySession(session: HistorySession, queries?: readonly string[]): Promise<Outcome<HistorySessionData | undefined>> {
+export function loadHistorySession(session: HistorySession, queries: readonly string[] | undefined, matchMode?: SearchMatchMode): Promise<Outcome<HistorySessionData | undefined>>;
+export async function loadHistorySession(session: HistorySession, queries?: readonly string[], matchMode?: SearchMatchMode): Promise<Outcome<HistorySessionData | undefined>> {
 	try {
-		const data = await session.load(queries);
+		const data = await session.load(queries, matchMode);
 		if (data === undefined && !queries?.length) throw new Error("Session returned no history");
 		return success(data);
 	}
 	catch (error) {
 		return unavailableSession(session, error);
 	}
+}
+
+export async function readHistorySessionEvent(session: HistorySession, seq: number): Promise<Outcome<HistoryEventRead>> {
+	if (session.readEvent) {
+		try { return success(await session.readEvent(seq)); }
+		catch (error) { return unavailableSession(session, error); }
+	}
+	const loaded = await loadHistorySession(session);
+	if (!loaded.ok) return loaded;
+	const { projection, notice } = loaded.data;
+	if (seq > projection.highestSeq) return success({ kind: "unknown_seq", highestSeq: projection.highestSeq });
+	if (!projection.branchSeqs.has(seq)) return success({ kind: "off_branch", notice });
+	const targetSeq = projection.pairedResults.get(seq) ?? seq;
+	const event = projection.windows.flatMap((w) => w.items).find((item) => item.seq === targetSeq);
+	if (!event) return success({ kind: "empty_seq" });
+	return success({ kind: "event", event, cwd: projection.cwd, notice });
 }
 
 export function currentHistory(context: HistoryContext): HistoryProjection | Promise<HistoryProjection> | undefined {

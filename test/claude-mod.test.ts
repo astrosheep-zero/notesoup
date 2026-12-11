@@ -187,7 +187,7 @@ test("Claude notes survive removal of the session's worktree cwd", async (t) => 
 
 test("Claude helper exposes the shared notes/history schemas", async () => {
   const schemas = await dispatch({ op: "schemas" }) as Array<{ name: string; description: string; inputSchema: { type: string } }>;
-  assert.deepEqual(schemas.map((schema) => schema.name), ["notes_write", "notes_update", "notes_read", "notes_list", "history_list", "history_search", "history_read"]);
+  assert.deepEqual(schemas.map((schema) => schema.name), ["notes_write", "notes_update", "notes_read", "notes_list", "history_sessions", "history_list", "history_search", "history_read"]);
   assert.ok(schemas.every((schema) => schema.description.length > 20 && schema.inputSchema.type === "object"));
 });
 
@@ -414,7 +414,7 @@ test("Claude Mod helper runs from a standalone copied plugin directory", () => {
     })) as { ok: boolean; result?: Array<{ name: string }>; error?: string };
     const schemas = run('{"op":"schemas"}');
     assert.equal(schemas.ok, true);
-    assert.equal(schemas.result?.length, 7);
+    assert.equal(schemas.result?.length, 8);
     assert.equal(run("not json").ok, false);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
@@ -620,7 +620,7 @@ test("Claude Mod hook delivers the helper's shared text, and marks only a refusa
   const handlers = new Map<string, HookHandler>();
   hooks.register((event, handler) => handlers.set(event, handler));
   await handlers.get("session.start")!(host, { cwd: home, isInteractive: true }, async (event: unknown) => event);
-  assert.deepEqual(registered.map((spec) => spec.name), ["empty_brain", "get_context_remaining", "notes_write", "notes_update", "notes_read", "notes_list", "history_list", "history_search", "history_read"]);
+  assert.deepEqual(registered.map((spec) => spec.name), ["empty_brain", "get_context_remaining", "notes_write", "notes_update", "notes_read", "notes_list", "history_sessions", "history_list", "history_search", "history_read"]);
   for (const spec of registered) {
     assert.equal(spec.isDeferred, false, `${spec.name} is available from the start without tool search`);
     assert.ok(spec.description.length > 20);
@@ -2004,7 +2004,13 @@ test("Claude history keeps classic transcript_path across startup, confirms appe
   const switched = await call("history_list");
   assert.match(switched.result, /another branch/);
   assert.doesNotMatch(switched.result, /startup injection/);
+  const subagentSessions = await call("history_sessions", {}, "worker");
+  assert.equal(subagentSessions.isError, true);
+  assert.match(subagentSessions.result, /unavailable for subagents/);
+  const sessionsDir = await call("history_sessions", {});
+  assert.equal(sessionsDir.isError, undefined, sessionsDir.result);
   await call("notes_list");
+  assert.equal(budgets.get("history_sessions"), 120_000);
   assert.equal(budgets.get("history_list"), 120_000);
   assert.equal(budgets.get("history_read"), 120_000);
   assert.equal(budgets.get("history_search"), 120_000);
@@ -2041,7 +2047,7 @@ test("Claude Mod isolates command registration failures and disarms auto-reset w
     const handlers = new Map<string, HookHandler>();
     (await loadHookModule(t)).register((event, handler) => handlers.set(event, handler));
     await handlers.get("session.start")!(host, { cwd: home, isInteractive: true }, async () => ({}));
-    assert.equal(registered.length, 9, "every notesoup tool registers even when every slash command fails");
+    assert.equal(registered.length, 10, "every notesoup tool registers even when every slash command fails");
     for (const cmd of ["/notesoup", "/empty", "/fresh-window"]) {
       assert.ok(notifications.some((line) => line.includes(cmd) && line.includes("failed")), `log mentions ${cmd}`);
       assert.ok(toasts.some((line) => line.includes(cmd)), `toast mentions ${cmd}`);
@@ -2110,7 +2116,7 @@ test("Claude Mod serves get_context_remaining, rich /notesoup status, and /empty
   assert.match(status.text, /notesoup v/);
   assert.match(status.text, /cap off/);
   assert.match(status.text, /58,808 tokens left/);
-  assert.match(status.text, /tools 9\/9/);
+  assert.match(status.text, /tools 10\/10/);
   assert.match(status.text, /history ready/);
 
   tokens = undefined;

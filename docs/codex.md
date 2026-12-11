@@ -1,6 +1,6 @@
 # Codex plugin (native mode)
 
-`plugins/codex/` makes notesoup a native Codex plugin: five notebooks and two history tools over a bundled stdio MCP server, plus SessionStart/SubagentStart hooks that deliver the notes boot into the model's initial context. It does not wrap Codex's conversation or replace its context engine. Reset and budget stay native.
+`plugins/codex/` makes notesoup a native Codex plugin: five notebooks and four history tools over a bundled stdio MCP server, plus SessionStart/SubagentStart hooks that deliver the notes boot into the model's initial context. It does not wrap Codex's conversation or replace its context engine. Reset and budget stay native.
 
 Validated against the installed **Codex 0.171.0**, including real model turns. The rollout reader checks supported wire shapes, not a version whitelist; an unknown producer version isn't automatically rejected. Unsupported or ambiguous data still fails explicitly. Compressed `.jsonl.zst` rollouts require **Node >=22.15** (`zstdDecompressSync`).
 
@@ -34,7 +34,7 @@ Do not also write `token_budget = true`: it is a table here. `context_management
 - **A boot at native window start.** `SessionStart` reads the native rollout, binds the root thread and returns a notes snapshot as hook additional context. `SubagentStart` does the same for each separately spawned child. Dedupe requires a host-persisted `hooks.additional_context` record for the exact thread and native window, never a quoted marker.
 - **Codex-native reset and budget tools.** `new_context` and `get_context_remaining` remain Codex's tools; notesoup does not implement a fallback.
 - **Five notebooks** through `notes_write`, `notes_update`, `notes_read` and `notes_list` (add `query` to search). `NOTESOUP_HOME` overrides the notes root (default `~/.agents/notes`); a root thread's agent name is `NOTESOUP_AGENT` or `anonymous`. A child uses its slugged hook `agent_type` (for example `worker` or `default`).
-- **Native history** through `history_list` (browse a timeline or list sessions), `history_search` (find passages by query), and `history_read` (open one event by seq). Optional `session` targets another local session; `history_list` and `history_search` also accept wildcards such as `"*"`; see [cross-session history](history-sessions.md). The boot's window tree retains native window UUIDs.
+- **Native history** through `history_sessions` (list sessions with cwd and activity span), `history_list` (browse one timeline), `history_search` (find passages by query), and `history_read` (open one event by seq). Optional `session` targets another local session; `history_sessions` and `history_search` also accept wildcards such as `"*"`; see [cross-session history](history-sessions.md). The boot's window tree retains native window UUIDs.
 - **Per-turn model identity.** `@model` follows the current turn's `x-codex-turn-metadata.model`, not the model recorded at thread start.
 
 Codex may namespace MCP tools or expose them through its tool orchestrator; use the names in the current tool list.

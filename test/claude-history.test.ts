@@ -217,6 +217,46 @@ test("Claude native compaction and reset keep pre-reset history, preserved rewri
 	assert.deepEqual(project(rows, "latest"), projection, "reload does not need an in-memory seq cache");
 });
 
+test("Claude compact_boundary bridges a virtual allUuids logicalParentUuid through preservedSegment.tailUuid", () => {
+	const old = assistant("old", "u", "before first compact");
+	const kept = assistant("kept", "old", "preserved across compactions");
+	const rows = [
+		user("u", null, "root"), old, kept,
+		compact("b1", "virtual-1", {
+			preservedSegment: { headUuid: "old", tailUuid: "kept", anchorUuid: "s1" },
+			preservedMessages: { uuids: ["old", "kept"], allUuids: ["old", "virtual-mid", "kept", "virtual-1"] },
+		}),
+		row("s1", "b1", "user", "summary 1", { isCompactSummary: true }),
+		{ ...old, parentUuid: "s1" },
+		{ ...kept, parentUuid: "old" },
+		compact("b2", "virtual-2", {
+			preservedSegment: { headUuid: "kept", tailUuid: "kept", anchorUuid: "s2" },
+			preservedMessages: { uuids: ["kept"], allUuids: ["kept", "virtual-2"] },
+		}),
+		row("s2", "b2", "user", "summary 2", { isCompactSummary: true }),
+		user("after", "s2", "after second compact"),
+	];
+	const projection = project(rows, "after");
+	assert.deepEqual(projection.missingAncestors, []);
+	assert.equal(projection.currentWindowOrdinal, 2);
+	assert.deepEqual(projection.windows.map((window) => window.windowId), [0, 1, 2].map((ordinal) => `claude:${sessionId}:${ordinal}`));
+	assert.ok(allItems(projection).some((event) => event.text === "root"), "pre-compaction history stays linked through tailUuid");
+
+	// A missing UUID listed as persisted (or outside allUuids, or with a missing tail) is still a real gap.
+	const persistedMissing = project([user("u", null, "root"),
+		compact("b", "lost", { preservedSegment: { headUuid: "u", tailUuid: "u" }, preservedMessages: { uuids: ["u", "lost"], allUuids: ["u", "lost"] } }),
+		user("after", "b", "after")], "after");
+	assert.deepEqual(persistedMissing.missingAncestors, ["lost"]);
+	const outsideAll = project([user("u", null, "root"),
+		compact("b", "lost", { preservedSegment: { headUuid: "u", tailUuid: "u" }, preservedMessages: { uuids: ["u"], allUuids: ["u", "other-virtual"] } }),
+		user("after", "b", "after")], "after");
+	assert.deepEqual(outsideAll.missingAncestors, ["lost"]);
+	const missingTail = project([user("u", null, "root"),
+		compact("b", "virtual", { preservedSegment: { headUuid: "missing-tail", tailUuid: "missing-tail" }, preservedMessages: { uuids: ["missing-tail"], allUuids: ["missing-tail", "virtual"] } }),
+		user("after", "b", "after")], "after");
+	assert.deepEqual(new Set(missingTail.missingAncestors), new Set(["virtual", "missing-tail"]));
+});
+
 test("Claude reset crosses native turn_duration graph metadata with no message content", async () => {
 	const duration = { type: "system", subtype: "turn_duration", uuid: "duration", parentUuid: "old", sessionId, durationMs: 123, messageCount: 2 };
 	const rows = [user("u", null, "marker before reset"), assistant("old", "u", [{ type: "text", text: "finished turn" }]), duration,

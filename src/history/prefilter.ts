@@ -5,6 +5,7 @@ import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import * as zlib from "node:zlib";
 import { CODEX_TRANSCRIPT_MAX_BYTES } from "./codex-transcript.js";
+import type { SearchMatchMode } from "../text-match.js";
 
 const PRESENTATION = `Codex unknown arguments not recorded output nested calls complete incomplete terminal ms image audio items null
 	copied subagent inference prefix omitted child-local history starts at native ordinal copied model context
@@ -77,7 +78,7 @@ function decodeEscapes(source: string, final: boolean): { decoded: string; pendi
 }
 
 /** Compile literal Unicode case matching once, then keep only per-file token bits and a bounded tail. */
-export function createHistoryPrefilter(queries: readonly string[]): HistoryPrefilter {
+export function createHistoryPrefilter(queries: readonly string[], mode: SearchMatchMode = "any"): HistoryPrefilter {
 	let overlap = HISTORY_BASE.length;
 	const alternatives = queries.map((query) => (query.match(/[\p{L}\p{N}_-]+/gu) ?? []).flatMap((token) => {
 		const parts = /^\d+ms$/iu.test(token) ? [token.slice(0, -2), "ms"] : [token];
@@ -87,7 +88,9 @@ export function createHistoryPrefilter(queries: readonly string[]): HistoryPrefi
 		}).filter((literal) => !literal.test(PRESENTATION));
 	}));
 	// No safe tokens (or generated text alone) cannot prove a miss.
-	const fallback = !alternatives.length || alternatives.some((tokens) => tokens.length === 0);
+	const fallback = !alternatives.length || (mode === "all"
+		? alternatives.every((tokens) => tokens.length === 0)
+		: alternatives.some((tokens) => tokens.length === 0));
 	return async (chunks, codex = false, stopOnHit = false) => {
 		const decoder = new StringDecoder("utf8");
 		const seen = alternatives.map((tokens) => tokens.map(() => false));
@@ -105,11 +108,14 @@ export function createHistoryPrefilter(queries: readonly string[]): HistoryPrefi
 			}
 			const normalized = decoded === chunk && normalizedTail === rawTail ? raw : normalizedTail + decoded;
 			if (codex && raw.includes(HISTORY_BASE)) possible = true;
-			else possible = alternatives.some((tokens, index) => {
-				const bits = seen[index]!;
-				for (let token = 0; token < tokens.length; token++) bits[token] ||= tokens[token]!.test(raw) || (normalized !== raw && tokens[token]!.test(normalized));
-				return bits.every(Boolean);
-			});
+			else {
+				const matched = alternatives.map((tokens, index) => {
+					const bits = seen[index]!;
+					for (let token = 0; token < tokens.length; token++) bits[token] ||= tokens[token]!.test(raw) || (normalized !== raw && tokens[token]!.test(normalized));
+					return bits.every(Boolean);
+				});
+				possible = mode === "all" ? matched.every(Boolean) : matched.some(Boolean);
+			}
 			rawTail = raw.slice(-overlap);
 			normalizedTail = normalized.slice(-overlap);
 		};

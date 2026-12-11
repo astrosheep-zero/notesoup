@@ -38,8 +38,11 @@ function packageName(specifier: string): string {
 	return specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : specifier.split("/")[0]!;
 }
 
+/** Optional domain policy sees resolved targets, including transitive and type-only edges. */
+export type DependencyPolicy = (entry: string, target: string) => boolean;
+
 /** Resolve reachable edges, preserving each importing module's core/adapter ownership. */
-export function dependencyViolations(root: string, entries: string[], options: ts.CompilerOptions, runtimeDependencies: Set<string>): string[] {
+export function dependencyViolations(root: string, entries: string[], options: ts.CompilerOptions, runtimeDependencies: Set<string>, allowed?: DependencyPolicy): string[] {
 	root = realpathSync(root);
 	const violations: string[] = [];
 	const visited = new Set<string>();
@@ -58,11 +61,11 @@ export function dependencyViolations(root: string, entries: string[], options: t
 		return /^plugins\/(pi|claude|dsh|codex|antigravity|mcp)\//.exec(path)?.[1] as Adapter | undefined
 			?? packageAdapter(file.split(sep).join("/").split("/node_modules/").at(-1)!);
 	};
-	const walk = (file: string, chain: string[], fromHistory = false): void => {
+	const walk = (file: string, chain: string[], fromHistory = false, entry = file): void => {
 		file = realpathSync(file);
 		const history = fromHistory || file.startsWith(historyRoot + sep);
 		// A shared module may be legal on its own but forbidden when reached from history.
-		const key = `${history}:${file}`;
+		const key = `${allowed ? entry : ""}:${history}:${file}`;
 		if (visited.has(key)) return;
 		visited.add(key);
 		const here = [...chain, display(file)];
@@ -71,14 +74,18 @@ export function dependencyViolations(root: string, entries: string[], options: t
 		const emitted = new Set(local(file) ? moduleReferences(source, true) : []);
 		if (local(file) && !runtime.has(file)) runtime.set(file, []);
 		for (const specifier of moduleReferences(source)) {
-			if (specifier.startsWith("node:") || builtins.has(specifier)) continue;
+			if (specifier.startsWith("node:") || builtins.has(specifier)) {
+				const target = specifier.startsWith("node:") ? specifier : `node:${specifier}`;
+				if (allowed && !allowed(entry, target)) violations.push([...here, specifier].join(" -> "));
+				continue;
+			}
 			const sdk = packageAdapter(specifier);
 			if (sdk) { if (owner !== sdk) violations.push([...here, specifier].join(" -> ")); continue; }
 			const resolution = ts.resolveModuleName(specifier, file, options, ts.sys, cache).resolvedModule;
 			if (!resolution) { violations.push([...here, `unresolved ${specifier}`].join(" -> ")); continue; }
 			const target = realpathSync(resolution.resolvedFileName);
 			const targetOwner = adapter(target);
-			if ((history && target.startsWith(toolsRoot + sep)) ||
+			if ((allowed && !allowed(entry, target)) || (history && target.startsWith(toolsRoot + sep)) ||
 				(targetOwner && targetOwner !== owner && !(targetOwner === "mcp" && (owner === "codex" || owner === "antigravity"))) ||
 				(owner && target.startsWith(notesRoot + sep) && target !== notesEntry) ||
 				(owner === "dsh" && target.startsWith(resolve(sourceRoot, "dream") + sep)) ||
@@ -90,7 +97,7 @@ export function dependencyViolations(root: string, entries: string[], options: t
 				violations.push([...here, `undeclared runtime dependency ${specifier}`].join(" -> "));
 			}
 			if (emitted.has(specifier) && local(target)) runtime.get(file)!.push(target);
-			if (!targetOwner || local(target)) walk(target, here, history);
+			if (!targetOwner || local(target)) walk(target, here, history, entry);
 		}
 	};
 	for (const entry of entries) walk(resolve(root, entry), []);

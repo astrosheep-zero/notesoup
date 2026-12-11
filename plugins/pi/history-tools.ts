@@ -1,16 +1,23 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { historyList, historySearch, historyRead } from "../../src/tools/history.js";
+import { historyList, historyRead, historySearch, historySessions } from "../../src/tools/history.js";
 import { historyFromSession } from "./history.js";
 import { localHistoryCorpus } from "../../src/history/local.js";
 import { codePointCount, sliceCodePoints } from "../../src/text-match.js";
 import { wireResult } from "../../src/tools/result.js";
 import type { SessionReader } from "./session-reader.js";
 import { HISTORY_NAMESPACE, registerOperation } from "./tool-result.js";
-import { historyListRenderers, historyReadRenderers, historySearchRenderers } from "./ui/tools.js";
+import { historyListRenderers, historyReadRenderers, historySearchRenderers, historySessionsRenderers } from "./ui/tools.js";
 
-function historyContext(ctx: SessionReader) {
-	const current = () => historyFromSession(ctx);
-	return { current, corpus: localHistoryCorpus({ current: { harness: "pi", id: ctx.sessionManager.getSessionId(), load: async () => ({ projection: current() }) } }) };
+function historyContext(ctx: SessionReader & { cwd?: string }) {
+	const current = () => {
+		const projection = historyFromSession(ctx);
+		return ctx.cwd && !projection.cwd ? { ...projection, cwd: ctx.cwd } : projection;
+	};
+	return {
+		current,
+		...(ctx.cwd ? { cwd: ctx.cwd } : {}),
+		corpus: localHistoryCorpus({ current: { harness: "pi", id: ctx.sessionManager.getSessionId(), load: async () => ({ projection: current() }) } }),
+	};
 }
 
 function peekLine(text: string): string | undefined {
@@ -21,18 +28,31 @@ function peekLine(text: string): string | undefined {
 
 /** Register the deferred history operations with compact TUI summaries that survive session replay. */
 export function registerHistoryTools(pi: ExtensionAPI) {
+	registerOperation(pi, historySessions, async (params, ctx) => {
+		const outcome = await historySessions.execute(params, historyContext(ctx));
+		if (!outcome.ok) return { ...outcome, details: { receipt: wireResult<never>(outcome) } };
+		const data = outcome.data;
+		return {
+			...outcome,
+			details: {
+				summary: {
+					count: data.sessions.length,
+					hasOlder: data.has_older,
+					hasNewer: data.has_newer,
+				},
+			},
+		};
+	}, HISTORY_NAMESPACE, historySessionsRenderers, "deferred");
 	registerOperation(pi, historyList, async (params, ctx) => {
 		const outcome = await historyList.execute(params, historyContext(ctx));
 		if (!outcome.ok) return { ...outcome, details: { receipt: wireResult<never>(outcome) } };
 		const data = outcome.data;
-		const timeline = "paging" in data;
 		const folded = data.items.reduce((sum, item) => sum + (item.folded_before?.count ?? 0), 0) + (data.folded_after?.count ?? 0);
 		return {
 			...outcome,
 			details: {
 				summary: {
-					mode: timeline ? "timeline" as const : "sessions" as const,
-					count: timeline ? data.items.length : new Set(data.items.map((item) => item.session)).size,
+					count: data.items.length,
 					folded,
 					hasOlder: data.has_older,
 					hasNewer: data.has_newer,

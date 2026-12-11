@@ -2,13 +2,21 @@
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { piHistoryFromFile } from "./pi.js";
+import type { SearchMatchMode } from "../text-match.js";
 import { offlineClaudeHistoryFromFile } from "./claude.js";
 import { readCodexHistory } from "./codex.js";
 import { createCodexTranscriptReader } from "./codex-transcript.js";
-import { createHistoryPrefilter, historyFileMayMatch, type HistoryPrefilter } from "./prefilter.js";
 import { sessionIdentity, type HistoryCorpus, type HistorySession } from "./corpus.js";
-import { cachedSessionSummary, historySummaryCacheRoot, peekCachedSessionSummary } from "./summary-cache.js";
+import type { FileFingerprint } from "./fingerprint.js";
+import { piHistoryFromFile } from "./pi.js";
+import { createHistoryPrefilter, historyFileMayMatch, type HistoryPrefilter } from "./prefilter.js";
+import {
+	createSqliteHistoryCache,
+	historyCacheRoot,
+	type LocalSessionCacheTarget,
+	type SqliteHistoryCache,
+	type TranscriptDecodeLoader,
+} from "./sqlite-cache.js";
 
 const DIR_CONCURRENCY = 32;
 const STAT_CONCURRENCY = 64;
@@ -65,7 +73,18 @@ async function filesAt(root: string, depth: number): Promise<string[]> {
 	return nested.flat();
 }
 
-async function localSessions(harness: "pi" | "claude" | "codex", root: string, cacheRoot: string, prefilters: WeakMap<readonly string[], HistoryPrefilter>): Promise<HistorySession[]> {
+function claudeGapNotice(missing: readonly string[]): string | undefined {
+	if (missing.length === 0) return undefined;
+	return `Claude history is incomplete: missing ancestor UUID(s): ${missing.slice(0, 5).map((uuid) => JSON.stringify(uuid.slice(0, 160))).join(", ")}. Only confirmed ancestry is returned; disconnected prefixes are excluded.\n\n`;
+}
+
+async function localSessions(
+	harness: "pi" | "claude" | "codex",
+	root: string,
+	cache: SqliteHistoryCache,
+	prefilters: Map<string, HistoryPrefilter>,
+	targets: WeakMap<HistorySession, LocalSessionCacheTarget>,
+): Promise<HistorySession[]> {
 	const paths = await filesAt(root, harness === "codex" ? 3 : 1);
 	const matched: Array<{ path: string; id: string }> = [];
 	for (const path of paths) {
@@ -77,8 +96,17 @@ async function localSessions(harness: "pi" | "claude" | "codex", root: string, c
 	}
 	const statted = await mapConcurrent(matched, STAT_CONCURRENCY, async ({ path, id }) => {
 		try {
-			const info = await stat(path);
-			return { path, id, modifiedAt: info.mtimeMs, size: info.size };
+			const info = await stat(path, { bigint: true });
+			if (!info.isFile()) return undefined;
+			const fingerprint: FileFingerprint = {
+				path,
+				dev: String(info.dev),
+				ino: String(info.ino),
+				size: String(info.size),
+				mtimeNs: String(info.mtimeNs),
+				ctimeNs: String(info.ctimeNs),
+			};
+			return { path, id, modifiedAt: Number(info.mtimeMs), size: Number(info.size), fingerprint };
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 			throw error;
@@ -87,44 +115,50 @@ async function localSessions(harness: "pi" | "claude" | "codex", root: string, c
 	const sessions: HistorySession[] = [];
 	for (const entry of statted) {
 		if (!entry) continue;
-		const { path, id, modifiedAt, size } = entry;
-		const session: HistorySession = {
-			harness, id, modifiedAt,
-			async loadSummary() {
-				return cachedSessionSummary(this, path, cacheRoot, async (track) => {
-					if (harness === "codex") {
-						const readBytes = createCodexTranscriptReader();
-						const history = await readCodexHistory({ threadId: id, transcriptPath: path }, async (source, remaining) => {
-							await track(source);
-							return readBytes(source, remaining);
-						});
-						return { data: { projection: history.projection }, lineageSources: history.lineageSources };
-					}
-					const data = await this.load();
-					if (!data) throw new Error("Session returned no history");
-					return { data };
+		const { path, id, modifiedAt, size, fingerprint } = entry;
+		const decodeStrict: TranscriptDecodeLoader = async (track) => {
+			if (harness === "codex") {
+				const readBytes = createCodexTranscriptReader();
+				const history = await readCodexHistory({ threadId: id, transcriptPath: path }, async (source, remaining) => {
+					await track(source);
+					return readBytes(source, remaining);
 				});
+				return { data: { projection: history.projection }, lineageSources: history.lineageSources };
+			}
+			if (harness === "pi") {
+				return { data: { projection: await piHistoryFromFile(path, id, size) } };
+			}
+			const projection = await offlineClaudeHistoryFromFile(path, id, size);
+			const notice = claudeGapNotice(projection.missingAncestors);
+			return { data: { projection, ...(notice ? { notice } : {}) } };
+		};
+		const session: HistorySession = {
+			harness,
+			id,
+			modifiedAt,
+			async loadOverview(scoped) {
+				return cache.loadOverview(this, path, scoped, decodeStrict);
 			},
-			async loadRepresentative() {
-				const { event, notice } = await this.loadSummary!();
-				return { event, notice };
+			async peekMeta() {
+				return cache.peekMeta(this, path);
 			},
-			async peekSummary() {
-				return peekCachedSessionSummary(this, path, cacheRoot);
+			async readEvent(seq) {
+				return cache.readEvent(this, path, seq, decodeStrict);
 			},
-			async load(queries) {
+			async loadCached() {
+				return cache.loadSession(this, path, decodeStrict);
+			},
+			async load(queries, matchMode: SearchMatchMode = "any") {
 				if (queries?.length) {
-					let prefilter = prefilters.get(queries);
-					if (!prefilter) prefilters.set(queries, prefilter = createHistoryPrefilter(queries));
+					const key = `${matchMode}\0${JSON.stringify(queries)}`;
+					let prefilter = prefilters.get(key);
+					if (!prefilter) prefilters.set(key, prefilter = createHistoryPrefilter(queries, matchMode));
 					if (!await historyFileMayMatch(path, prefilter, harness === "codex")) return undefined;
 				}
-				if (harness === "codex") return { projection: (await readCodexHistory({ threadId: id, transcriptPath: path })).projection };
-				if (harness === "pi") return { projection: await piHistoryFromFile(path, id, size) };
-				const projection = await offlineClaudeHistoryFromFile(path, id, size);
-				const missing = projection.missingAncestors;
-				return { projection, ...(missing.length === 0 ? {} : { notice: `Claude history is incomplete: missing ancestor UUID(s): ${missing.slice(0, 5).map((uuid) => JSON.stringify(uuid.slice(0, 160))).join(", ")}. Only confirmed ancestry is returned; disconnected prefixes are excluded.\n\n` }) };
+				return cache.decodeFresh(this, path, decodeStrict);
 			},
 		};
+		targets.set(session, { session, path, fingerprint });
 		sessions.push(session);
 	}
 	return sessions;
@@ -132,18 +166,20 @@ async function localSessions(harness: "pi" | "claude" | "codex", root: string, c
 
 /** Fresh discovery per call; a live binding wins over its persisted descriptor. No transcript writes. */
 export function localHistoryCorpus(options: LocalHistoryOptions): HistoryCorpus {
+	const env = options.env ?? process.env;
+	const cacheRoot = options.summaryCacheRoot ?? historyCacheRoot(options.home ?? env.HOME ?? homedir(), env);
+	const cache = createSqliteHistoryCache(cacheRoot);
+	const targets = new WeakMap<HistorySession, LocalSessionCacheTarget>();
 	return {
 		...(options.current === undefined ? {} : { currentHarness: options.current.harness }),
 		async sessions(onlyHarness) {
 			const roots = rootsFor(options);
-			const env = options.env ?? process.env;
-			const cacheRoot = options.summaryCacheRoot ?? historySummaryCacheRoot(options.home ?? env.HOME ?? homedir(), env);
-			const prefilters = new WeakMap<readonly string[], HistoryPrefilter>();
+			const prefilters = new Map<string, HistoryPrefilter>();
 			const tasks: Array<Promise<HistorySession[]>> = [];
 			for (const harness of ["pi", "claude", "codex"] as const) {
 				if (onlyHarness !== undefined && onlyHarness !== harness) continue;
 				const root = roots[harness];
-				if (root != null) tasks.push(localSessions(harness, root, cacheRoot, prefilters));
+				if (root != null) tasks.push(localSessions(harness, root, cache, prefilters, targets));
 			}
 			if (options.dshSessions && (onlyHarness === undefined || onlyHarness === "dsh")) tasks.push(options.dshSessions());
 			const discovered = (await Promise.all(tasks)).flat();
@@ -158,6 +194,15 @@ export function localHistoryCorpus(options: LocalHistoryOptions): HistoryCorpus 
 				if (onlyHarness === undefined || onlyHarness === current.harness) unique.set(sessionIdentity(current), current);
 			}
 			return [...unique.values()].sort((a, b) => b.modifiedAt - a.modifiedAt || sessionIdentity(a).localeCompare(sessionIdentity(b)));
+		},
+		async search(sessions, scoped, cwdFilter, onMatch) {
+			const localTargets: LocalSessionCacheTarget[] = [];
+			for (const session of sessions) {
+				const target = targets.get(session);
+				if (target) localTargets.push(target);
+			}
+			if (localTargets.length === 0) return new Set();
+			return cache.search(localTargets, scoped, cwdFilter, onMatch);
 		},
 	};
 }

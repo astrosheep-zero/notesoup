@@ -14,7 +14,7 @@ class UnpersistedClaudeHead extends Error {
 
 type Row = Record<string, unknown>;
 type WindowPosition = { ordinal: number } | { unknownAncestor: string };
-type Version = { row: Row; ancestorUuid?: string; ancestor?: Version; position?: WindowPosition };
+type Version = { row: Row; ancestorUuid?: string; ancestor?: Version; fallbackAncestorUuid?: string; fallbackAncestor?: Version; position?: WindowPosition };
 type Node = { first: Version; latest: Version; items: DecodedHistoryItem[] };
 export type ClaudeHistorySource = { sessionId: string; transcriptPath: string; headUuid?: string };
 /** Claude graph evidence stays in the adapter; shared queries only see addressed windows. */
@@ -31,6 +31,21 @@ function parent(row: Row): string | undefined {
 	return requiredString(row.parentUuid, "parentUuid");
 }
 function boundary(row: Row): boolean { return row.type === "system" && row.subtype === "compact_boundary"; }
+/** Claude can point `logicalParentUuid` at a trailing virtual entry in `preservedMessages.allUuids` while `preservedSegment.tailUuid` is persisted. */
+function virtualLogicalParentFallback(row: Row): string | undefined {
+	if (!boundary(row) || typeof row.logicalParentUuid !== "string") return undefined;
+	const meta = row.compactMetadata;
+	if (!object(meta) || !object(meta.preservedSegment) || !object(meta.preservedMessages)) return undefined;
+	const tail = meta.preservedSegment.tailUuid;
+	const all = meta.preservedMessages.allUuids;
+	const persisted = meta.preservedMessages.uuids;
+	if (typeof tail !== "string" || tail.length === 0 || !Array.isArray(all)) return undefined;
+	const tailIndex = all.indexOf(tail);
+	const logicalIndex = all.indexOf(row.logicalParentUuid);
+	if (tailIndex < 0 || logicalIndex <= tailIndex) return undefined;
+	if (Array.isArray(persisted) && persisted.includes(row.logicalParentUuid)) return undefined;
+	return tail;
+}
 
 /** A trailing incomplete write is not a committed line. Valid unterminated JSON is still readable. */
 function rowsOf(text: string): Row[] {
@@ -142,7 +157,13 @@ function claudeHistoryFromRows(rows: Row[], source: Omit<ClaudeHistorySource, "t
 		// rewritten tree. A preserved old row stays in its original window; a NEW child
 		// of its rewritten version belongs to the new window.
 		const ancestor = boundary(row) && typeof row.logicalParentUuid === "string" ? row.logicalParentUuid : parent(row);
-		const version: Version = { row, ancestorUuid: ancestor, ancestor: ancestor === undefined ? undefined : nodes.get(ancestor)?.latest };
+		const fallbackAncestorUuid = virtualLogicalParentFallback(row);
+		const version: Version = {
+			row,
+			ancestorUuid: ancestor,
+			ancestor: ancestor === undefined ? undefined : nodes.get(ancestor)?.latest,
+			...(fallbackAncestorUuid === undefined ? {} : { fallbackAncestorUuid, fallbackAncestor: nodes.get(fallbackAncestorUuid)?.latest }),
+		};
 		const previous = nodes.get(uuid);
 		if (previous) {
 			// Native resume/compaction rewrites provenance and parent links, not logical identities.
@@ -166,6 +187,9 @@ function claudeHistoryFromRows(rows: Row[], source: Omit<ClaudeHistorySource, "t
 		while (cursor.position === undefined) {
 			// Forward references use the parent's first eventual version, not a rewrite.
 			cursor.ancestor ??= cursor.ancestorUuid === undefined ? undefined : nodes.get(cursor.ancestorUuid)?.first;
+			if (cursor.ancestor === undefined && cursor.fallbackAncestorUuid !== undefined) {
+				cursor.ancestor = cursor.fallbackAncestor ?? nodes.get(cursor.fallbackAncestorUuid)?.first;
+			}
 			if (calculating.has(cursor)) throw new Error("cyclic Claude transcript ancestry");
 			calculating.add(cursor);
 			chain.push(cursor);
@@ -211,7 +235,13 @@ function claudeHistoryFromRows(rows: Row[], source: Omit<ClaudeHistorySource, "t
 		const ancestor = parent(row);
 		if (ancestor !== undefined) stack.push({ uuid: ancestor, historical });
 		if (!boundary(row)) continue;
-		if (row.logicalParentUuid != null) stack.push({ uuid: requiredString(row.logicalParentUuid, "logicalParentUuid"), historical: true });
+		if (row.logicalParentUuid != null) {
+			const logicalParent = requiredString(row.logicalParentUuid, "logicalParentUuid");
+			const fallback = virtualLogicalParentFallback(row);
+			if (nodes.has(logicalParent) || fallback === undefined || !nodes.has(fallback)) {
+				stack.push({ uuid: logicalParent, historical: true });
+			}
+		}
 		const meta = row.compactMetadata;
 		if (!object(meta)) continue;
 		if (object(meta.preservedSegment)) {
@@ -235,8 +265,10 @@ function claudeHistoryFromRows(rows: Row[], source: Omit<ClaudeHistorySource, "t
 	const windowsById = new Map<string, DecodedHistoryWindow & { ordinal?: number }>();
 	const branchSeqs = new Set<number>();
 	let maxOrdinal = "ordinal" in current ? current.ordinal : 0;
+	let cwd: string | undefined;
 	for (const [uuid, node] of nodes) {
 		if (!selected.has(uuid)) continue;
+		if (typeof node.first.row.cwd === "string" && node.first.row.cwd.length > 0) cwd = node.first.row.cwd;
 		const position = positionOf(node.first);
 		if ("ordinal" in position) maxOrdinal = Math.max(maxOrdinal, position.ordinal);
 		const id = windowId(position);
@@ -261,7 +293,7 @@ function claudeHistoryFromRows(rows: Row[], source: Omit<ClaudeHistorySource, "t
 	const windows = [...windowsById.values()].sort((a, b) => a.ordinal === undefined
 		? b.ordinal === undefined ? 0 : 1
 		: b.ordinal === undefined ? -1 : a.ordinal - b.ordinal);
-	return { ...projectHistory(windows, nextSeq - 1, branchSeqs), missingAncestors: [...missingAncestors], currentWindowOrdinal: "ordinal" in current ? current.ordinal : undefined };
+	return { ...projectHistory(windows, nextSeq - 1, branchSeqs, cwd), missingAncestors: [...missingAncestors], currentWindowOrdinal: "ordinal" in current ? current.ordinal : undefined };
 }
 
 /** Offline files have no live append binding: prefer non-attachment leaves, then transcript order. */

@@ -5,7 +5,7 @@ import { defineTool, type JsonSchemaNode, type ObjectJsonSchema, type ToolRunCon
 import type { Static, TSchema } from "typebox";
 import { Check, Errors } from "typebox/value";
 import { notesList, notesRead, notesUpdate, notesWrite } from "../../src/tools/notes.js";
-import { historyList, historySearch, historyRead } from "../../src/tools/history.js";
+import { historyList, historyRead, historySearch, historySessions } from "../../src/tools/history.js";
 import { success } from "../../src/result.js";
 import type { Operation } from "../../src/tools/result.js";
 import { historyContext } from "./history.js";
@@ -86,9 +86,10 @@ export function registerTools(ctx: Context, engine: NotesoupCompactionEngine): v
 	register(ctx, notesUpdate, (agent) => [toolContext(agent)] as const);
 	register(ctx, notesRead, (agent) => [toolContext(agent)] as const);
 	register(ctx, notesList, (agent) => [toolContext(agent)] as const);
-	register(ctx, historyList, (agent) => [historyContext(ctx, agent.session.id)] as const);
-	register(ctx, historySearch, (agent) => [historyContext(ctx, agent.session.id)] as const);
-	register(ctx, historyRead, (agent) => [historyContext(ctx, agent.session.id)] as const);
+	register(ctx, historySessions, (agent) => [historyContext(ctx, agent.session.id, notesCwd(agent))] as const);
+	register(ctx, historyList, (agent) => [historyContext(ctx, agent.session.id, notesCwd(agent))] as const);
+	register(ctx, historySearch, (agent) => [historyContext(ctx, agent.session.id, notesCwd(agent))] as const);
+	register(ctx, historyRead, (agent) => [historyContext(ctx, agent.session.id, notesCwd(agent))] as const);
 	ctx.tools.register(defineTool({
 		name: "empty_brain",
 		description: "Clear your in-context memory and start a fresh context window after this tool batch. Your session, notes, and history survive. Pass `last_word` to stick a tiny note on your forehead for after the wipe.",

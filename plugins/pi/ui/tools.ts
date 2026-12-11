@@ -19,6 +19,7 @@ import type {
 	historyListParameters,
 	historyReadParameters,
 	historySearchParameters,
+	historySessionsParameters,
 } from "../../../src/tools/history.js";
 import type {
 	dreamBeginParameters,
@@ -328,8 +329,33 @@ export const notesListRenderers = {
 
 /* ------------------------------------------------------------------ history_* */
 
+export type HistorySessionsSummary = {
+	count: number;
+	hasOlder: boolean;
+	hasNewer: boolean;
+};
+export type HistorySessionsDetails = { summary?: HistorySessionsSummary; receipt?: WireError };
+export type HistorySessionsArgs = Static<typeof historySessionsParameters>;
+export const historySessionsRenderers = {
+	renderCall(args: HistorySessionsArgs, theme: Theme): Component {
+		const parts: string[] = [];
+		if (args.cwd) parts.push(`cwd ${args.cwd}`);
+		if (args.roles?.length) parts.push(args.roles.join(","));
+		return callLine(theme, "history_sessions", args.session, parts.length ? ` · ${parts.join(" · ")}` : "");
+	},
+	renderResult(result: AgentToolResult<HistorySessionsDetails | undefined>, options: { expanded: boolean }, theme: Theme): Component {
+		const { summary, error } = detailsSummary<HistorySessionsSummary>(result);
+		if (error) return errorComponent(theme, error, options.expanded);
+		if (!summary) return receiptFallback(result, options.expanded, theme);
+		const parts = [`history · ${summary.count} ${summary.count === 1 ? "session" : "sessions"}`];
+		const more = [summary.hasOlder && "older", summary.hasNewer && "newer"].filter(Boolean).join("/");
+		if (more) parts.push(theme.fg("dim", `more ${more}`));
+		return slip(parts.join(theme.fg("dim", " · ")), options.expanded, options.expanded ? boundedLines(textContent(result), theme) : undefined, theme);
+	},
+};
+
 export type HistoryListSummary = {
-	mode: "timeline" | "sessions";
+	mode?: "timeline" | "sessions";
 	count: number;
 	folded: number;
 	hasOlder: boolean;
@@ -369,8 +395,10 @@ export type HistorySearchSummary = {
 export type HistorySearchDetails = { summary?: HistorySearchSummary; receipt?: WireError };
 export type HistorySearchArgs = Static<typeof historySearchParameters>;
 export const historySearchRenderers = {
-	renderCall: (args: HistorySearchArgs, theme: Theme): Component =>
-		callLine(theme, "history_search", args.session, formatQuery(args.query)),
+	renderCall(args: HistorySearchArgs, theme: Theme): Component {
+		const extra = args.cwd ? ` · cwd ${args.cwd}` : "";
+		return callLine(theme, "history_search", args.session, `${formatQuery(args.query)}${extra}`);
+	},
 	renderResult(result: AgentToolResult<HistorySearchDetails | undefined>, options: { expanded: boolean }, theme: Theme): Component {
 		const { summary, error } = detailsSummary<HistorySearchSummary>(result);
 		if (error) return errorComponent(theme, error, options.expanded);

@@ -4,7 +4,7 @@ import type { Static, TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { paramProblem } from "../../../src/tools/schema.js";
 import { notesList, notesRead, notesUpdate, notesWrite } from "../../../src/tools/notes.js";
-import { historyList, historySearch, historyRead, type HistoryTextWrapper } from "../../../src/tools/history.js";
+import { historyList, historyRead, historySearch, historySessions, type HistoryTextWrapper } from "../../../src/tools/history.js";
 import { localHistoryCorpus, type LocalHistoryOptions } from "../../../src/history/local.js";
 import { readClaudeHistory, type ClaudeHistorySource } from "./history.js";
 import { loadNotesSnapshot } from "../../../src/boot/snapshot.js";
@@ -57,6 +57,7 @@ const OPERATIONS: Record<string, BoundOperation<[NotesToolContext]>> = {
 };
 
 const HISTORY_OPERATIONS = {
+	history_sessions: boundOperation(historySessions),
 	history_list: boundOperation(historyList),
 	history_search: boundOperation(historySearch),
 	history_read: boundOperation(historyRead),
@@ -119,16 +120,18 @@ export async function dispatch(request: unknown, historyOptions: Pick<LocalHisto
 		const id = identity(value.identity as ClaudeIdentityInput);
 		if (Object.hasOwn(HISTORY_OPERATIONS, value.tool)) {
 			const tool = value.tool as keyof typeof HISTORY_OPERATIONS;
+			const rawCwd = (value.identity as ClaudeIdentityInput).cwd;
 			const current = () => readClaudeHistory(historySource(value.history, id.sessionId), { waitForHead: true });
-			if ((value.params as { session?: string }).session !== undefined) {
+			if (tool === "history_sessions" || (value.params as { session?: string }).session !== undefined) {
 				const corpus = localHistoryCorpus({ ...historyOptions, current: { harness: "claude", id: id.sessionId, async load() {
 					const projection = await current();
 					const notice = claudeHistoryGapNotice(projection.missingAncestors);
 					return { projection, ...(notice ? { notice } : {}) };
 				} } });
-				return HISTORY_OPERATIONS[tool].call(value.params, { current, corpus });
+				return HISTORY_OPERATIONS[tool].call(value.params, { current, cwd: rawCwd, corpus });
 			}
 			const projection = await current();
+			const withCwd = projection.cwd ? projection : { ...projection, cwd: rawCwd };
 			const notice = claudeHistoryGapNotice(projection.missingAncestors);
 			const wrapText: HistoryTextWrapper = (text) => notice + text;
 			const params = value.params;
@@ -138,7 +141,7 @@ export async function dispatch(request: unknown, historyOptions: Pick<LocalHisto
 					return { ok: false, text: wrapText(claudeHistoryUnconfirmedSeq(seq)) };
 				}
 			}
-			const result = await HISTORY_OPERATIONS[tool].call(params, projection, wrapText);
+			const result = await HISTORY_OPERATIONS[tool].call(params, withCwd, wrapText);
 			return { ...result, text: wrapText(result.text) };
 		}
 		return OPERATIONS[value.tool]!.call(value.params, notesToolContext(id, (value.identity as ClaudeIdentityInput).cwd));

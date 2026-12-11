@@ -60,13 +60,20 @@ export async function historyProjection(ctx: Context, sessionId: SessionId): Pro
 }
 
 /** DSH contributes its logical live/persisted corpus; foreign files use SDK-free decoders. */
-export function historyContext(ctx: Context, sessionId: SessionId): HistoryContext {
-	const current = () => historyProjection(ctx, sessionId);
-	return { current, corpus: localHistoryCorpus({
-		current: { harness: "dsh", id: sessionId, load: async () => ({ projection: await current() }) },
-		dshSessions: async () => (await ctx.sessionQuery.listSessions()).map(({ header }) => ({
-			harness: "dsh" as const, id: header.id, modifiedAt: header.createdAt,
-			load: async () => ({ projection: await historyProjection(ctx, header.id) }),
-		})),
-	}) };
+export function historyContext(ctx: Context, sessionId: SessionId, cwd?: string): HistoryContext {
+	const current = async () => {
+		const projection = await historyProjection(ctx, sessionId);
+		return cwd && !projection.cwd ? { ...projection, cwd } : projection;
+	};
+	return {
+		current,
+		...(cwd ? { cwd } : {}),
+		corpus: localHistoryCorpus({
+			current: { harness: "dsh", id: sessionId, load: async () => ({ projection: await current() }) },
+			dshSessions: async () => (await ctx.sessionQuery.listSessions()).map(({ header }) => ({
+				harness: "dsh" as const, id: header.id, modifiedAt: header.createdAt,
+				load: async () => ({ projection: await historyProjection(ctx, header.id) }),
+			})),
+		}),
+	};
 }

@@ -46,9 +46,9 @@ In `notes_list`, omit `glob` for this session and the current shared notebooks. 
 - **Older notes**: when `notes_list` ends with `→ older: {…}`, call it again with that object to see older matches. Continue until the line is gone.
 ### Shared search and read conventions
 
-Queries look for literal text, ignoring case. A list of phrases matches any one of them.
+Queries look for literal text, ignoring case. A list of phrases matches any one of them by default (`match: "all"` in `history_search` requires every phrase in the same event).
 
-Both list tools report omissions and partial previews. A truncated result is not the whole
+List and search tools report omissions and partial previews. A truncated result is not the whole
 record.
 
 Read offsets count characters relative to the body or event document, not the
@@ -65,11 +65,11 @@ a quotation; you can retrieve the text again.
 
 ### History
 
-- **Browse a known timeline**: `history_list({ before: 190 })` uses exclusive integer seq bounds (see the boot window tree for earlier windows), with optional ISO 8601 `since` / `until`. With `after` (or `since` alone) you page forward; otherwise take the newest events. Follow the older/newer and expand recipes.
-- **List sessions**: pass a wildcard such as `session: "*"` or `"pi:*"` to `history_list` for one representative event per session (default 20 sessions), optionally narrowed with `roles` and `since` / `until`.
-- **Find a passage**: `history_search({ query: "remembered phrase", context: 1 })` searches all roles in the current session, one named session, or a wildcard such as `session: "*"`, with optional neighboring events, `roles`, and ISO 8601 `since` / `until`. `query` is required (an empty query returns no matches).
-- **Target one session**: all three tools accept an ID or prefix, optionally qualified with `pi:`, `claude:`, `codex:` or `dsh:`. Omit `session` for this session. If ambiguous, pass a longer or qualified ID. DSH sessions are available only from DSH.
-- **Open a passage**: `history_read({ seq: 42 })` reads one event. If a session heading is shown above the event, include the full session ID; if a preview offset is shown, pass it as `offset_chars`. Follow the continuation to read more.
+- **List sessions**: `history_sessions({ cwd: "." })` lists local sessions (most recently updated first) with their working directory, visible event count, activity span, and one representative event per session. Omit `session` for `*`, or narrow with `session` (such as `"pi:*"`), `cwd` (`.` for current project, path prefix, or substring), `roles`, `since` / `until`, and `cursor`.
+- **Browse a known timeline**: `history_list({ before: 190 })` browses one session in ascending seq order using exclusive integer `after` / `before` bounds (see the boot window tree for earlier windows) and optional ISO 8601 `since` / `until`. With `after` (or `since` alone) you page forward; otherwise take the newest events. Follow the `→ older` / `→ newer` and `→ expand` recipes.
+- **Find a passage**: `history_search({ query: "remembered phrase", context: 1 })` searches all roles in the current session, one named session, or a wildcard such as `session: "*"`. Pass a list of terms with `match: "all"` to require every term in the same event (or default `match: "any"` for any term). Filter sessions with `cwd`, `roles`, `max_matches_per_session` (defaults to 5 on wildcards), and ISO 8601 `since` / `until`, and follow `→ older` / `→ newer` cursor recipes to page further.
+- **Target one session**: `history_list`, `history_search`, and `history_read` target the current session when `session` is omitted, or accept an ID/prefix optionally qualified with `pi:`, `claude:`, `codex:` or `dsh:`. If ambiguous, pass a longer or qualified ID. DSH sessions are available only from DSH.
+- **Open a passage**: `history_read({ seq: 42 })` reads one event. If a session heading is shown above the event, include the full session ID; if `offset_chars` is shown on the preview header, pass it as `offset_chars`. Follow the continuation to read more.
 
 Save the seq and full session ID together when carrying a cross-session reference into another window. An empty search is not proof an event never happened: wildcard searches skip sessions that cannot be read.
 

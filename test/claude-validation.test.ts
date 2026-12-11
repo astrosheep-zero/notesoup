@@ -136,6 +136,7 @@ test("Claude mod loads cleanly in the installed engine and registers every tool 
     "mcp__notesoup__notes_update",
     "mcp__notesoup__notes_read",
     "mcp__notesoup__notes_list",
+    "mcp__notesoup__history_sessions",
     "mcp__notesoup__history_list",
     "mcp__notesoup__history_search",
     "mcp__notesoup__history_read",

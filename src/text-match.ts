@@ -72,17 +72,42 @@ export function sliceCodePoints(text: string, start: number, limit: number): { t
 	return { text: truncated ? text.slice(utf16Start, utf16End) : text, truncated };
 }
 
+export type SearchMatchMode = "any" | "all";
+
+/**
+ * Code-point offset and length of the earliest case-insensitive literal match, or undefined.
+ * In `all` mode every pattern must match somewhere in `text`; in `any` mode at least one must.
+ */
+export function matchQuerySpan(
+	text: string,
+	patterns: readonly RegExp[],
+	mode: SearchMatchMode = "any",
+): { offsetChars: number; lengthChars: number } | undefined {
+	if (patterns.length === 0) return undefined;
+	let earliestStart = -1;
+	let earliestEnd = -1;
+	for (const pattern of patterns) {
+		const found = pattern.exec(text);
+		if (!found) {
+			if (mode === "all") return undefined;
+			continue;
+		}
+		if (earliestStart < 0 || found.index < earliestStart) {
+			earliestStart = found.index;
+			earliestEnd = found.index + found[0].length;
+		}
+	}
+	if (earliestStart < 0) return undefined;
+	const offsetChars = codePointCount(text, earliestStart);
+	const lengthChars = codePointCount(text, earliestEnd) - offsetChars;
+	return { offsetChars, lengthChars };
+}
+
 /**
  * Code-point offset of the earliest case-insensitive literal match, or -1 when
  * none occurs. Match against the original text so Unicode casing cannot shift offsets.
  */
 export function earliestMatchOffsetChars(text: string, queries: readonly (string | RegExp)[]): number {
-	let earliest = -1;
-	for (const query of queries) {
-		const pattern = typeof query === "string" ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu") : query;
-		const index = pattern.exec(text)?.index ?? -1;
-		if (index < 0) continue;
-		if (earliest < 0 || index < earliest) earliest = index;
-	}
-	return earliest < 0 ? -1 : codePointCount(text, earliest);
+	const patterns = queries.map((query) => typeof query === "string" ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu") : query);
+	return matchQuerySpan(text, patterns, "any")?.offsetChars ?? -1;
 }

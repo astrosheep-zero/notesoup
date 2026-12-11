@@ -49,7 +49,7 @@ export type HistoryEvent = {
 export type HistoryWindow = { windowId: string; createdAt?: string; items: HistoryEvent[] };
 
 /** Paired result seqs stay on the branch but redirect readers to the call's event. */
-export type HistoryProjection = { windows: HistoryWindow[]; highestSeq: number; branchSeqs: Set<number>; pairedResults: Map<number, number> };
+export type HistoryProjection = { windows: HistoryWindow[]; highestSeq: number; branchSeqs: Set<number>; pairedResults: Map<number, number>; cwd?: string };
 /** The filters one selection applies before paging: roles, seq bounds, and parsed epoch-ms time bounds. */
 export type HistoryBound = { seq: number } | { at: number };
 export type HistoryFilter = { roles?: HistoryRole[]; after?: HistoryBound; before?: HistoryBound; since?: number; until?: number };
@@ -125,6 +125,12 @@ export function eventDocument(event: HistoryEvent): string {
 	return text;
 }
 
+/** Rehydrate a cached event with its exact pre-rendered canonical document. */
+export function hydrateHistoryEvent(event: HistoryEvent, doc: string): HistoryEvent {
+	documents.set(event, doc);
+	return event;
+}
+
 /** Pair a call with its result, or preserve a standalone run's recorded outcome. */
 function toolEvent(item: DecodedHistoryItem, result?: DecodedHistoryItem): HistoryEvent {
 	const run = result ?? item;
@@ -151,7 +157,7 @@ function toolEvent(item: DecodedHistoryItem, result?: DecodedHistoryItem): Histo
 }
 
 /** Pair results into call events; consumed result seqs redirect to their call event on read. */
-export function projectHistory(rawWindows: DecodedHistoryWindow[], highestSeq: number, branchSeqs: Set<number>): HistoryProjection {
+export function projectHistory(rawWindows: DecodedHistoryWindow[], highestSeq: number, branchSeqs: Set<number>, cwd?: string): HistoryProjection {
 	// Pair in durable address order, not window presentation order. Unnumbered
 	// segments need not have a provable chronological order relative to each other.
 	const raw = rawWindows.flatMap((current) => current.items).sort((a, b) => a.seq - b.seq);
@@ -179,7 +185,7 @@ export function projectHistory(rawWindows: DecodedHistoryWindow[], highestSeq: n
 			return [{ seq: item.seq, windowId: item.windowId, role: item.role === "system" || item.role === "developer" ? "context" : item.role, text: item.text, createdAt: item.createdAt }];
 		}),
 	}));
-	return { windows, highestSeq, branchSeqs, pairedResults };
+	return { windows, highestSeq, branchSeqs, pairedResults, ...(cwd ? { cwd } : {}) };
 }
 
 /** Summary shared by list, search and read. Full arguments/calls are in the document. */
@@ -219,12 +225,18 @@ export const MAX_FOLD_TOOL_NAMES = 20;
 /** Longest tool name a fold row lists. */
 export const MAX_FOLD_TOOL_NAME_CHARS = 120;
 
-/** A bounded preview of one event from `matchOffset` on, plus its identity facts. */
-export function visibleItem(event: HistoryEvent, maxChars: number, matchOffset?: number): HistoryPageItem {
+/** Leading context chars preserved before a search hit when budget allows. */
+export const SEARCH_LEAD_CHARS = 48;
+
+/** A bounded preview of one event around `matchOffset`, plus its identity facts. */
+export function visibleItem(event: HistoryEvent, maxChars: number, matchOffset?: number, matchLength = 0): HistoryPageItem {
 	const document = eventDocument(event);
-	const start = matchOffset ?? 0;
 	// A negative budget would cut the tail and still call the result a prefix.
 	const limit = Math.max(0, maxChars);
+	const lead = matchOffset !== undefined && limit > matchLength
+		? Math.min(SEARCH_LEAD_CHARS, Math.floor((limit - matchLength) / 3))
+		: 0;
+	const start = matchOffset === undefined ? 0 : Math.max(0, matchOffset - lead);
 	const { text: content, truncated } = sliceCodePoints(document, start, limit);
 	return {
 		seq: event.seq,
@@ -233,7 +245,7 @@ export function visibleItem(event: HistoryEvent, maxChars: number, matchOffset?:
 		...toolSummary(event),
 		content,
 		truncated,
-		...(matchOffset === undefined ? {} : { offset_chars: matchOffset }),
+		...(matchOffset === undefined ? {} : { offset_chars: start }),
 	};
 }
 

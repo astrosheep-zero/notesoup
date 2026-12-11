@@ -4,7 +4,7 @@ import { DEFAULT_BOOT_TOOL_NAMES } from "../../../src/boot/text.js";
 import { renderBootBlock, type BootWindowTree } from "../../../src/boot/render.js";
 import type { NotesSnapshot } from "../../../src/boot/snapshot.js";
 import { createCodexTranscriptReader, readCodexTranscript, validateCodexLineageSources, type CodexLineageSource, type CodexRecord, type CodexTranscriptReader, type CodexTranscriptSource, type CodexTranscriptState } from "../../../src/history/codex-transcript.js";
-import { fileFingerprint, filesUnchanged, type FileFingerprint } from "../../../src/history/summary-cache.js";
+import { fileFingerprint, filesUnchanged, type FileFingerprint } from "../../../src/history/fingerprint.js";
 import { CODEX_PRE_RESET_HINTS, CODEX_WIPE_SENTENCE } from "./text.js";
 
 export type CodexSource = CodexTranscriptSource;

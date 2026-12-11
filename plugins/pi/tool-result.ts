@@ -26,7 +26,7 @@ function piOperationResult<TData, TDetails = undefined>(operation: Pick<Operatio
 export type ToolNamespace = { name: string; description: string };
 export const NOTES_NAMESPACE: ToolNamespace = { name: "notes", description: "Notes you choose to keep across context windows. See the notesoup-guide skill." };
 export const DREAM_NAMESPACE: ToolNamespace = { name: "dream", description: "Consolidate one project's notes: begin, edit with notes_*, forget crumpled notes, end." };
-export const HISTORY_NAMESPACE: ToolNamespace = { name: "history", description: "Session history (this or other local sessions): history_list to browse a timeline or list sessions, history_search to find passages, history_read to read one event." };
+export const HISTORY_NAMESPACE: ToolNamespace = { name: "history", description: "Session history (this or other local sessions): history_sessions to list sessions, history_list to browse a timeline, history_search to find passages, history_read to read one event." };
 
 /** Optional TUI renderers; without them the host draws its default call line and receipt text. */
 export type OperationRenderers<TParams extends TSchema, TDetails = undefined> = Pick<ToolDefinition<TParams, TDetails>, "renderCall" | "renderResult">;

@@ -275,7 +275,7 @@ test("shared history operations read typed events through the addresses the adap
 	const projection = projectHistory([{ windowId: "root", items: [
 		{ seq: 1, windowId: "root", role: "user", text: "hello there" },
 		{ seq: 2, windowId: "root", role: "tool_call", text: "", toolName: "read", toolCallId: "call", arguments: { path: "one.md" } },
-		{ seq: 3, windowId: "root", role: "tool", text: "😀 needle output", toolName: "read", toolCallId: "call" },
+		{ seq: 3, windowId: "root", role: "tool", text: "😀 earlier context ".repeat(10) + "needle output", toolName: "read", toolCallId: "call" },
 	] }], 3, new Set([1, 2, 3]));
 
 	const listed = data(await historyList.execute({ roles: ["tool"] }, projection));
@@ -293,7 +293,7 @@ test("shared history operations read typed events through the addresses the adap
 	assert.match(full.text, /needle output/, "the document carries the result");
 	assert.equal(full.next_offset_chars, null);
 
-	// A query offset addresses that same document, so reading from it resumes inside the result.
+	// A preview offset addresses that same document, including context before the match.
 	const searched = data(await historySearch.execute({ query: "NEEDLE", roles: ["tool"] }, projection));
 	assert.equal(searched.items.length, 1);
 	const hit = searched.items[0]!;
@@ -301,7 +301,9 @@ test("shared history operations read typed events through the addresses the adap
 	assert.equal(hit.seq, seq);
 	assert.ok((hit.offset_chars ?? 0) > 0);
 	const fromMatch = data(await historyRead.execute({ seq: hit.seq, offset_chars: hit.offset_chars }, projection));
-	assert.match(fromMatch.text, /^needle output/, "the match offset lands on the matched text");
+	assert.ok(fromMatch.text.startsWith(hit.content), "the preview offset resumes at the displayed context");
+	assert.ok(fromMatch.text.includes("needle output"));
+	assert.ok(!fromMatch.text.startsWith("needle"), "the match retains preceding context");
 	assert.equal(fromMatch.total_chars, full.total_chars, "one document, one length");
 
 	assert.match(refusal(await historyRead.execute({ seq: 9_999 }, projection)).message, /9,?999/, "an unknown address is refused by name");

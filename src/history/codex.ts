@@ -191,5 +191,5 @@ export async function readCodexHistory(source: CodexTranscriptSource, readBytes?
 		}
 		if (item) addWindow(record.windowId!).items.push({ ...item, windowId: `codex:${source.threadId}:${record.windowId}` });
 	}
-	return { ...state, projection: projectHistory([...windows.values()], highestSeq, branchSeqs), dependencies, lineageSources };
+	return { ...state, projection: projectHistory([...windows.values()], highestSeq, branchSeqs, state.cwd || undefined), dependencies, lineageSources };
 }

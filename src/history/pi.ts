@@ -100,7 +100,7 @@ function toolCallItems(windowId: string, entry: { id: string; timestamp?: string
 }
 
 /** Build stable internal addresses, then project the active branch into public events. */
-export function piHistoryFromEntries(sessionId: string, entries: readonly PiHistoryEntry[], branch: readonly PiHistoryEntry[]): HistoryProjection {
+export function piHistoryFromEntries(sessionId: string, entries: readonly PiHistoryEntry[], branch: readonly PiHistoryEntry[], cwd?: string): HistoryProjection {
 	const seqByEntryId = new Map<string, number>();
 	let nextSeq = 1;
 	for (const entry of entries) {
@@ -156,7 +156,7 @@ export function piHistoryFromEntries(sessionId: string, entries: readonly PiHist
 		}
 	}
 
-	return projectHistory(rawWindows, highestSeq, branchSeqs);
+	return projectHistory(rawWindows, highestSeq, branchSeqs, cwd);
 }
 
 function slimMessage(message: Message): Message {
@@ -198,11 +198,12 @@ function slimEntry(row: PiHistoryEntry): PiHistoryEntry {
 function createPiJsonlParser(sessionId: string) {
 	const entries: PiHistoryEntry[] = [];
 	let header = false;
+	let cwd: string | undefined;
 	return {
 		push(line: string, lineNumber: number, allowIncompleteTail: boolean) {
 			if (line.trim() === "") return;
-			let row: PiHistoryEntry;
-			try { row = JSON.parse(line) as PiHistoryEntry; }
+			let row: PiHistoryEntry & { cwd?: unknown };
+			try { row = JSON.parse(line) as PiHistoryEntry & { cwd?: unknown }; }
 			catch {
 				if (allowIncompleteTail) return;
 				throw new Error(`malformed Pi transcript JSON at line ${lineNumber}`);
@@ -211,6 +212,7 @@ function createPiJsonlParser(sessionId: string) {
 			if (!header) {
 				if (row.type !== "session" || row.id !== sessionId) throw new Error("Pi transcript belongs to a different session or has no header");
 				header = true;
+				if (typeof row.cwd === "string" && row.cwd.length > 0) cwd = row.cwd;
 				return;
 			}
 			if (row.parentId !== null && typeof row.parentId !== "string") throw new Error("Pi transcript has no tree parent link (unsupported legacy format)");
@@ -235,7 +237,7 @@ function createPiJsonlParser(sessionId: string) {
 				if (!parent) throw new Error(`Pi transcript missing parent: ${cursor.parentId}`);
 				cursor = parent;
 			}
-			return piHistoryFromEntries(sessionId, entries, branch.reverse());
+			return piHistoryFromEntries(sessionId, entries, branch.reverse(), cwd);
 		},
 	};
 }
